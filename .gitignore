@@ -11,3 +11,6 @@ coverage/
 data/server-usage.json
 data/local-users.json
 data/plan-overrides.json
+
+# Script local de publicación con token por entorno
+scripts/push-github.mjs
