@@ -1,0 +1,6 @@
+{
+  "name": "Órbita",
+  "description": "Panel de control para un agente autónomo de IA impulsado por Gemini con ejecución de herramientas en tiempo real: calculadora financiera, tareas y notas en localStorage, generador de documentos e inventario editable.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

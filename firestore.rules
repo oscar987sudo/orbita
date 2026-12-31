@@ -1,0 +1,442 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable zero-trust primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'galvezai650@gmail.com'
+      );
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Validation Blueprints (no resource/diff calls inside helpers)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'planId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'planId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        isOptionalString(data, 'photoURL', 512) &&
+        data.planId in ['gratis', 'pro', 'ultra'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateAccount(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFolder(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'color', 'instructions', 'deleted', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'name', 'parentId', 'color', 'instructions', 'deleted', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isOptionalString(data, 'parentId', 128) &&
+        data.color is string && data.color.size() >= 4 && data.color.size() <= 20 &&
+        data.instructions is string && data.instructions.size() <= 4000 &&
+        data.deleted is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCodeFile(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'language', 'content', 'useAsContext', 'deleted', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'folderId', 'name', 'language', 'content', 'useAsContext', 'deleted', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isOptionalString(data, 'folderId', 128) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
+        data.language is string && data.language.size() >= 1 && data.language.size() <= 40 &&
+        data.content is string && data.content.size() <= 200000 &&
+        data.useAsContext is bool &&
+        data.deleted is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidThread(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'pinned', 'deleted', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'title', 'folderId', 'pinned', 'deleted', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        isOptionalString(data, 'folderId', 128) &&
+        data.pinned is bool &&
+        data.deleted is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrompt(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'category', 'content', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'title', 'category', 'content', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.category in ['general', 'codigo', 'redaccion', 'estudio', 'negocios', 'ideas'] &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 8000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'description', 'priority', 'category', 'completed', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'title', 'description', 'priority', 'category', 'completed', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.description is string && data.description.size() <= 2000 &&
+        data.priority in ['alta', 'media', 'baja'] &&
+        data.category is string && data.category.size() <= 80 &&
+        data.completed is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNote(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'content', 'tag', 'deleted', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'title', 'content', 'tag', 'folderId', 'deleted', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.content is string && data.content.size() <= 40000 &&
+        data.tag is string && data.tag.size() <= 60 &&
+        isOptionalString(data, 'folderId', 128) &&
+        data.deleted is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSharedLink(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'threadId', 'title', 'revoked', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'threadId', 'title', 'revoked', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.threadId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.revoked is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSharedMessage(data) {
+      return data.keys().hasAll(['id', 'role', 'content', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'role', 'content', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.role in ['user', 'assistant'] &&
+        data.content is string && data.content.size() <= 32000 &&
+        data.createdAt is timestamp;
+    }
+
+    // Admins collection (server/console managed only)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isOwner(adminId);
+      allow list, write: if false;
+    }
+
+    // User profile & isolated subcollections
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().planId == 'gratis' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() && isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isVerifiedOwner(userId) &&
+            incoming().planId == existing().planId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      // Isolated PII document
+      match /private/account {
+        allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidPrivateAccount(incoming()) &&
+          incoming().uid == userId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidPrivateAccount(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId);
+      }
+
+      // Server-only usage snapshots (read-only for owner/admin)
+      match /usage/{periodId} {
+        allow get: if isValidId(userId) && isValidId(periodId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow write: if false;
+      }
+
+      // Folders
+      match /folders/{folderId} {
+        allow get: if isValidId(userId) && isValidId(folderId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) && isValidId(folderId) &&
+          isValidFolder(incoming()) &&
+          incoming().id == folderId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(folderId) &&
+          isValidFolder(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'parentId', 'color', 'instructions', 'deleted', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(folderId) && existing().ownerId == request.auth.uid;
+      }
+
+      // Code Files
+      match /codeFiles/{fileId} {
+        allow get: if isValidId(userId) && isValidId(fileId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) && isValidId(fileId) &&
+          isValidCodeFile(incoming()) &&
+          incoming().id == fileId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(fileId) &&
+          isValidCodeFile(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['folderId', 'name', 'language', 'content', 'useAsContext', 'deleted', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(fileId) && existing().ownerId == request.auth.uid;
+      }
+
+      // Threads
+      match /threads/{threadId} {
+        allow get: if isValidId(userId) && isValidId(threadId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) && isValidId(threadId) &&
+          isValidThread(incoming()) &&
+          incoming().id == threadId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(threadId) &&
+          isValidThread(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'folderId', 'pinned', 'deleted', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(threadId) && existing().ownerId == request.auth.uid;
+      }
+
+      // Prompts
+      match /prompts/{promptId} {
+        allow get: if isValidId(userId) && isValidId(promptId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) && isValidId(promptId) &&
+          isValidPrompt(incoming()) &&
+          incoming().id == promptId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(promptId) &&
+          isValidPrompt(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'content', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(promptId) && existing().ownerId == request.auth.uid;
+      }
+
+      // Tasks
+      match /tasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) && isValidId(taskId) &&
+          isValidTask(incoming()) &&
+          incoming().id == taskId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(taskId) &&
+          isValidTask(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'priority', 'category', 'completed', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(taskId) && existing().ownerId == request.auth.uid;
+      }
+
+      // Notes
+      match /notes/{noteId} {
+        allow get: if isValidId(userId) && isValidId(noteId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) && isValidId(noteId) &&
+          isValidNote(incoming()) &&
+          incoming().id == noteId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(noteId) &&
+          isValidNote(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'tag', 'folderId', 'deleted', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(noteId) && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    // Revocable shared conversation snapshots
+    match /sharedLinks/{shareId} {
+      allow get: if isValidId(shareId) && (
+        existing().revoked == false ||
+        (isSignedIn() && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerified() &&
+        isValidId(shareId) &&
+        isValidSharedLink(incoming()) &&
+        incoming().id == shareId &&
+        incoming().revoked == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(shareId) &&
+        isValidSharedLink(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().id == existing().id &&
+        incoming().threadId == existing().threadId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'title', 'updatedAt']);
+
+      allow delete: if isVerified() && isValidId(shareId) && existing().ownerId == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get: if isValidId(shareId) && isValidId(messageId) && (
+          get(/databases/$(database)/documents/sharedLinks/$(shareId)).data.revoked == false ||
+          (isSignedIn() && get(/databases/$(database)/documents/sharedLinks/$(shareId)).data.ownerId == request.auth.uid) ||
+          isAdmin()
+        );
+        allow list: if isValidId(shareId) && (
+          get(/databases/$(database)/documents/sharedLinks/$(shareId)).data.revoked == false ||
+          (isSignedIn() && get(/databases/$(database)/documents/sharedLinks/$(shareId)).data.ownerId == request.auth.uid)
+        );
+        allow create: if isVerified() &&
+          isValidId(shareId) && isValidId(messageId) &&
+          isValidSharedMessage(incoming()) &&
+          get(/databases/$(database)/documents/sharedLinks/$(shareId)).data.ownerId == request.auth.uid &&
+          incoming().id == messageId &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() &&
+          isValidId(shareId) && isValidId(messageId) &&
+          get(/databases/$(database)/documents/sharedLinks/$(shareId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}

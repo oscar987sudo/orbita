@@ -1,0 +1,220 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil básico del usuario en Órbita con su plan asignado (no editable por el cliente).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "photoURL": { "type": "string", "minLength": 0, "maxLength": 512 },
+        "planId": { "type": "string", "enum": ["gratis", "pro", "ultra"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "planId", "createdAt", "updatedAt"]
+    },
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Información privada (PII) aislada del usuario.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "FolderDoc": {
+      "title": "FolderDoc",
+      "description": "Carpeta o subcarpeta jerárquica del usuario con instrucciones propias.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "color": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "instructions": { "type": "string", "maxLength": 4000 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "color", "instructions", "deleted", "createdAt", "updatedAt"]
+    },
+    "CodeFileDoc": {
+      "title": "CodeFileDoc",
+      "description": "Archivo de código o texto guardado dentro de una carpeta del usuario.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "language": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "content": { "type": "string", "maxLength": 200000 },
+        "useAsContext": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "language", "content", "useAsContext", "deleted", "createdAt", "updatedAt"]
+    },
+    "ThreadDoc": {
+      "title": "ThreadDoc",
+      "description": "Hilo de conversación del chat general de un usuario.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "pinned": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "pinned", "deleted", "createdAt", "updatedAt"]
+    },
+    "PromptDoc": {
+      "title": "PromptDoc",
+      "description": "Plantilla de prompt guardada en la biblioteca personal del usuario.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["general", "codigo", "redaccion", "estudio", "negocios", "ideas"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "category", "content", "createdAt", "updatedAt"]
+    },
+    "TaskDoc": {
+      "title": "TaskDoc",
+      "description": "Tarea personal o del negocio sincronizada en la nube.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "priority": { "type": "string", "enum": ["alta", "media", "baja"] },
+        "category": { "type": "string", "maxLength": 80 },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "description", "priority", "category", "completed", "createdAt", "updatedAt"]
+    },
+    "NoteDoc": {
+      "title": "NoteDoc",
+      "description": "Nota personal o de negocio vinculable a una carpeta.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 40000 },
+        "tag": { "type": "string", "maxLength": 60 },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "content", "tag", "deleted", "createdAt", "updatedAt"]
+    },
+    "SharedLinkDoc": {
+      "title": "SharedLinkDoc",
+      "description": "Enlace compartido revocable de una conversación en modo solo lectura.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "revoked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "threadId", "title", "revoked", "createdAt", "updatedAt"]
+    },
+    "SharedMessageDoc": {
+      "title": "SharedMessageDoc",
+      "description": "Mensaje individual dentro de un enlace compartido (evita arreglos sin límite).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 32000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "role", "content", "createdAt"]
+    },
+    "UsageSnapshotDoc": {
+      "title": "UsageSnapshotDoc",
+      "description": "Consumo mensual auditado por servidor; el cliente solo puede leerlo.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "periodId": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "planId": { "type": "string", "enum": ["gratis", "pro", "ultra"] },
+        "flashLiteUsed": { "type": "number" },
+        "flashUsed": { "type": "number" },
+        "carbonUsed": { "type": "number" },
+        "tokensIn": { "type": "number" },
+        "tokensOut": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "periodId", "planId", "flashLiteUsed", "flashUsed", "carbonUsed", "tokensIn", "tokensOut", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfil del usuario con plan asignado (planId inmutable desde el cliente)."
+    },
+    "/users/{userId}/private/account": {
+      "schema": { "$ref": "#/entities/UserPrivateAccount" },
+      "description": "Datos PII (email) aislados del usuario."
+    },
+    "/users/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/FolderDoc" },
+      "description": "Carpetas y subcarpetas privadas del usuario."
+    },
+    "/users/{userId}/codeFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/CodeFileDoc" },
+      "description": "Archivos de código privados del usuario."
+    },
+    "/users/{userId}/threads/{threadId}": {
+      "schema": { "$ref": "#/entities/ThreadDoc" },
+      "description": "Hilos de chat privados del usuario."
+    },
+    "/users/{userId}/prompts/{promptId}": {
+      "schema": { "$ref": "#/entities/PromptDoc" },
+      "description": "Biblioteca personal de prompts."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskDoc" },
+      "description": "Tareas personales y de negocio sincronizadas."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/NoteDoc" },
+      "description": "Notas privadas del usuario."
+    },
+    "/users/{userId}/usage/{periodId}": {
+      "schema": { "$ref": "#/entities/UsageSnapshotDoc" },
+      "description": "Consumo mensual (solo lectura desde cliente)."
+    },
+    "/sharedLinks/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedLinkDoc" },
+      "description": "Enlaces compartidos revocables."
+    },
+    "/sharedLinks/{shareId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SharedMessageDoc" },
+      "description": "Mensajes de un enlace compartido."
+    }
+  }
+}
