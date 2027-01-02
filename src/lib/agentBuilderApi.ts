@@ -70,6 +70,7 @@ export interface BuilderCredits {
   tokensIn: number;
   tokensOut: number;
   sandboxMinutes: number;
+  sandboxMinutesLimit: number | null;
   updatedAt: string;
 }
 
@@ -220,7 +221,7 @@ export function fetchDbOverview(clientId: string) {
 }
 
 export function startSandbox(clientId: string, projectId: string) {
-  return jsonReq<{ sandbox: SandboxInfo; previewUrl: string; log: string }>(
+  return jsonReq<{ sandbox: SandboxInfo; previewUrl: string; log: string; credits?: BuilderCredits | null }>(
     `/api/agente/projects/${projectId}/sandbox/start`,
     clientId,
     { method: 'POST' }
@@ -228,7 +229,7 @@ export function startSandbox(clientId: string, projectId: string) {
 }
 
 export function restartSandbox(clientId: string, projectId: string) {
-  return jsonReq<{ sandbox: SandboxInfo; previewUrl: string; log: string }>(
+  return jsonReq<{ sandbox: SandboxInfo; previewUrl: string; log: string; credits?: BuilderCredits | null }>(
     `/api/agente/projects/${projectId}/sandbox/restart`,
     clientId,
     { method: 'POST' }

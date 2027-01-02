@@ -183,14 +183,43 @@ export const AVAILABLE_MODELS: ModelOption[] = [
     shortLabel: 'DeepSeek V4.1',
     provider: 'pollinations',
     description:
-      'Modelo abierto de DeepSeek para código y razonamiento con archivos del proyecto. Requiere POLLINATIONS_API_KEY (saldo o Quest).',
+      'DeepSeek V4.1 Flash 1017: código, razonamiento y archivos con contexto real de 1M. Requiere POLLINATIONS_API_KEY.',
     supportsTools: true,
-    supportsThinking: false,
+    supportsThinking: true,
     openWeight: true,
-    badge: 'Abierto',
+    badge: '1M',
     requiresKey: 'POLLINATIONS_API_KEY',
     contextLabel: '1M contexto',
     recommended: true,
+  },
+  {
+    id: 'pollinations:meta/llama-4-maverick',
+    label: 'Llama 4 Maverick',
+    shortLabel: 'Llama 4',
+    provider: 'pollinations',
+    description:
+      'Modelo Meta de contexto 1M, rápido para chats largos, código y herramientas de archivos. Gratis con POLLINATIONS_API_KEY.',
+    supportsTools: true,
+    supportsThinking: false,
+    openWeight: true,
+    badge: '1M',
+    requiresKey: 'POLLINATIONS_API_KEY',
+    contextLabel: '1M contexto',
+    recommended: true,
+  },
+  {
+    id: 'pollinations:mistralai/mistral-large-4',
+    label: 'Mistral Large 4',
+    shortLabel: 'Mistral L4',
+    provider: 'pollinations',
+    description:
+      'Mistral Large 4 con 512K de contexto, razonamiento y function calling para proyectos largos. Gratis con POLLINATIONS_API_KEY.',
+    supportsTools: true,
+    supportsThinking: true,
+    openWeight: true,
+    badge: '512K',
+    requiresKey: 'POLLINATIONS_API_KEY',
+    contextLabel: '512K contexto',
   },
   {
     id: 'pollinations:z-ai/glm-5.3-flash',
@@ -222,6 +251,8 @@ export const AVAILABLE_MODELS: ModelOption[] = [
     contextLabel: '262K contexto',
   },
 ];
+
+// Los modelos clásicos sin clave se mantienen al final como respaldo ultra rápido.
 
 export const DEFAULT_MODEL_ID: ModelId = 'gemini-3.5-flash-lite';
 

@@ -52,6 +52,7 @@ const PLAN_CARDS: PlanCardDef[] = [
     cta: 'Solicitar Pro (modo prueba)',
     features: [
       '400 solicitudes mensuales con Gemini 3.8 Flash',
+      'Modelos premium GLM 5.3 y GLM 5.3 Flash con contexto de 1M',
       'Carpetas y subcarpetas ilimitadas',
       'Búsqueda web con fuentes citadas',
       'Historial de versiones y comparación (diff) de código',
@@ -67,6 +68,7 @@ const PLAN_CARDS: PlanCardDef[] = [
     features: [
       '800 solicitudes con Gemini 3.8 Flash al mes',
       '150 solicitudes con Gemini 4 Carbon (razonamiento profundo)',
+      'GLM 5.3 y GLM 5.3 Flash incluidos (contexto de 1M)',
       'Dictado por voz y lectura en voz alta',
       'Archivos más grandes (hasta 10 MB)',
       'Todo lo incluido en Pro',
@@ -79,6 +81,7 @@ const COMPARISON_ROWS: Array<{ label: string; gratis: string; pro: string; ultra
   { label: 'Gemini 3.5 Flash-Lite', gratis: '30 / mes', pro: 'Opcional', ultra: 'Opcional' },
   { label: 'Gemini 3.8 Flash', gratis: '—', pro: '400 / mes', ultra: '800 / mes' },
   { label: 'Gemini 4 Carbon', gratis: '—', pro: '—', ultra: '150 / mes' },
+  { label: 'GLM 5.3 / GLM 5.3 Flash', gratis: '—', pro: 'Incluidos', ultra: 'Incluidos' },
   { label: 'Carpetas y subcarpetas', gratis: 'Hasta 3', pro: 'Ilimitadas', ultra: 'Ilimitadas' },
   { label: 'Búsqueda web con fuentes', gratis: '—', pro: 'Incluida', ultra: 'Incluida' },
   { label: 'Versiones y diff de código', gratis: '—', pro: 'Incluido', ultra: 'Incluido' },
@@ -103,6 +106,10 @@ const FAQS = [
   {
     q: '¿Los precios incluyen los costos de la pasarela?',
     a: 'Los valores mostrados son en pesos colombianos (COP). Las comisiones oficiales de Wompi, PayU, Mercado Pago y ePayco se liquidan según el convenio que selecciones.',
+  },
+  {
+    q: '¿Los modelos GLM 5.3 siguen disponibles en el plan Gratis?',
+    a: 'GLM 5.3 (vía OpenRouter) y GLM 5.3 Flash (vía Pollinations) ahora son modelos premium de Órbita: están incluidos en los planes Pro y Ultra. En el plan Gratis puedes seguir usando Nemotron, DeepSeek, Qwen y Gemini 3.5 Flash-Lite sin consumir cuota. Si tenías GLM seleccionado y tu plan es Gratis, la app te cambia automáticamente a una alternativa gratuita.',
   },
 ];
 

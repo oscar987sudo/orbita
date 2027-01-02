@@ -9,6 +9,7 @@ import {
   CreditCard,
   Crown,
   Database,
+  Download,
   KeyRound,
   Loader2,
   LogOut,
@@ -85,12 +86,44 @@ interface AdminStats {
   estimatedCostUsd: number;
 }
 
+interface AdminLocalUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+interface AdminAuditEvent {
+  id: string;
+  at: string;
+  action: string;
+  actor: string;
+  ipHash: string;
+  detail?: string;
+}
+
 interface AdminOverview {
   ok: boolean;
   admin: { uid: string; email: string; displayName: string } | null;
   plans: Record<PlanId, AdminPlan>;
   accounts: AdminAccount[];
+  users: AdminLocalUser[];
   stats: AdminStats;
+}
+
+function downloadCsv(filename: string, rows: Array<Record<string, string | number | null | undefined>>) {
+  if (rows.length === 0) return;
+  const headers = Object.keys(rows[0] ?? {});
+  const escape = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`;
+  const csv = [headers.join(','), ...rows.map((row) => headers.map((h) => escape(row[h])).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 const PLAN_LABELS: Record<PlanId, string> = {
@@ -585,12 +618,16 @@ export function AdminPage({ onBackToChat }: { onBackToChat: () => void }) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [unauthorized, setUnauthorized] = useState(false);
-  const [tab, setTab] = useState<'cuentas' | 'planes'>('cuentas');
+  const [tab, setTab] = useState<'cuentas' | 'registrados' | 'planes' | 'seguridad'>('cuentas');
   const [query, setQuery] = useState('');
   const [planFilter, setPlanFilter] = useState<'todos' | PlanId>('todos');
   const [statusFilter, setStatusFilter] = useState<'todos' | AccountStatus>('todos');
   const [busyAccount, setBusyAccount] = useState<string | null>(null);
   const [busyPlan, setBusyPlan] = useState<PlanId | null>(null);
+  const [auditEvents, setAuditEvents] = useState<AdminAuditEvent[]>([]);
+  const [resetPasswordFor, setResetPasswordFor] = useState<AdminLocalUser | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
 
   const clearSession = useCallback(() => {
     try {
@@ -615,7 +652,8 @@ export function AdminPage({ onBackToChat }: { onBackToChat: () => void }) {
       setError('');
       try {
         const data = await adminApi<AdminOverview>('/api/admin/overview');
-        setOverview(data);
+        // Tolerancia a servidores anteriores que aún no incluyen el directorio.
+        setOverview({ ...data, users: Array.isArray(data.users) ? data.users : [] });
         setUnauthorized(false);
       } catch (err) {
         const status = (err as Error & { status?: number }).status;
@@ -636,6 +674,38 @@ export function AdminPage({ onBackToChat }: { onBackToChat: () => void }) {
       setOverview(null);
     }
   }, [token, loadOverview]);
+
+  const loadAudit = useCallback(async () => {
+    try {
+      const data = await adminApi<{ events: AdminAuditEvent[] }>('/api/admin/audit');
+      setAuditEvents(data.events ?? []);
+    } catch {
+      // La auditoría es secundaria en la UI.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (token && tab === 'seguridad') void loadAudit();
+  }, [token, tab, loadAudit]);
+
+  const submitResetPassword = useCallback(async () => {
+    if (!resetPasswordFor || newPassword.length < 8) return;
+    setResetBusy(true);
+    try {
+      await adminApi(`/api/admin/users/${encodeURIComponent(resetPasswordFor.uid)}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ password: newPassword }),
+      });
+      setResetPasswordFor(null);
+      setNewPassword('');
+      setError('');
+      await loadAudit();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo resetear la contraseña.');
+    } finally {
+      setResetBusy(false);
+    }
+  }, [loadAudit, newPassword, resetPasswordFor]);
 
   const handleLogin = useCallback(
     async (event: React.FormEvent) => {
@@ -683,16 +753,18 @@ export function AdminPage({ onBackToChat }: { onBackToChat: () => void }) {
           `/api/admin/accounts/${encodeURIComponent(userId)}`,
           { method: 'PATCH', body: JSON.stringify(patch) }
         );
-        setOverview((prev) =>
-          prev
-            ? {
-                ...prev,
-                accounts: prev.accounts.map((account) =>
+        setOverview((prev) => {
+          if (!prev) return prev;
+          const exists = prev.accounts.some((account) => account.userId === userId);
+          return {
+            ...prev,
+            accounts: exists
+              ? prev.accounts.map((account) =>
                   account.userId === userId ? result.account : account
-                ),
-              }
-            : prev
-        );
+                )
+              : [result.account, ...prev.accounts],
+          };
+        });
       } catch (err) {
         setError((err instanceof Error ? err.message : 'Error inesperado'));
       } finally {
@@ -701,6 +773,30 @@ export function AdminPage({ onBackToChat }: { onBackToChat: () => void }) {
     },
     []
   );
+
+  const deleteUser = useCallback(async (user: AdminLocalUser) => {
+    const confirmed = window.confirm(
+      `¿Eliminar la cuenta registrada ${user.email}?\n\nSe borrará su acceso (correo y contraseña) y su registro de plan y consumo en el servidor. Las conversaciones y archivos guardados en el navegador de esa persona no se eliminan.`
+    );
+    if (!confirmed) return;
+    setBusyAccount(user.uid);
+    try {
+      await adminApi(`/api/admin/users/${encodeURIComponent(user.uid)}`, { method: 'DELETE' });
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              users: prev.users.filter((item) => item.uid !== user.uid),
+              accounts: prev.accounts.filter((account) => account.userId !== `user:${user.uid}`),
+            }
+          : prev
+      );
+    } catch (err) {
+      setError((err instanceof Error ? err.message : 'Error inesperado'));
+    } finally {
+      setBusyAccount(null);
+    }
+  }, []);
 
   const resetUsage = useCallback(
     async (account: AdminAccount) => {
@@ -859,30 +955,30 @@ export function AdminPage({ onBackToChat }: { onBackToChat: () => void }) {
         {loading ? (
           <div className="flex min-h-[55vh] flex-col items-center justify-center gap-3 text-sm text-[var(--text-secondary)]">
             <Loader2 className="h-7 w-7 animate-spin text-[var(--accent)]" />
-            Cargando panel local?
+            Cargando panel local…
           </div>
         ) : !token ? (
           <div className="mx-auto mt-10 max-w-md rounded-3xl border p-8 text-center" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}>
             <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
               <KeyRound className="h-6 w-6" />
             </span>
-            <h2 className="mt-4 font-editorial text-2xl font-medium">Administraci?n local</h2>
+            <h2 className="mt-4 font-editorial text-2xl font-medium">Administración local</h2>
             <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-              Esta ruta no aparece en la navegaci?n. Introduce la contrase?a configurada en
+              Esta ruta no aparece en la navegación. Introduce la contraseña configurada en
               <code className="mx-1 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 text-[11px]">ADMIN_PASSWORD</code>
               del servidor.
             </p>
             <form onSubmit={(e) => void handleLogin(e)} className="mt-6 space-y-3 text-left">
               <label className="block">
                 <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Contrase?a
+                  Contraseña
                 </span>
                 <input
                   type="password"
                   autoFocus
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Contrase?a de administrador"
+                  placeholder="Contraseña de administrador"
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                 />
               </label>
@@ -931,7 +1027,7 @@ export function AdminPage({ onBackToChat }: { onBackToChat: () => void }) {
             )}
 
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <StatCard icon={Users} label="Cuentas" value={formatNumber(overview.stats.total)} hint={`${overview.stats.byPlan.pro + overview.stats.byPlan.ultra} de pago`} />
+              <StatCard icon={Users} label="Cuentas de uso" value={formatNumber(overview.stats.total)} hint={`${overview.users.length} registradas · ${overview.stats.byPlan.pro + overview.stats.byPlan.ultra} de pago`} />
               <StatCard icon={Activity} label="Peticiones del mes" value={formatNumber(overview.stats.monthlyRequests)} hint="Gemini + Carbon" />
               <StatCard icon={Database} label="Tokens" value={formatNumber(overview.stats.tokensIn + overview.stats.tokensOut)} hint={`${formatNumber(overview.stats.tokensIn)} entrada · ${formatNumber(overview.stats.tokensOut)} salida`} />
               <StatCard icon={Coins} label="Costo estimado" value={`$${overview.stats.estimatedCostUsd.toFixed(2)}`} hint="USD según tarifas Gemini" />
@@ -944,7 +1040,14 @@ export function AdminPage({ onBackToChat }: { onBackToChat: () => void }) {
                   onClick={() => setTab('cuentas')}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${tab === 'cuentas' ? 'bg-[var(--accent)] text-[var(--accent-fg)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}
                 >
-                  <Users className="h-3.5 w-3.5" /> Cuentas ({overview.accounts.length})
+                  <Users className="h-3.5 w-3.5" /> Actividad ({overview.accounts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('registrados')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${tab === 'registrados' ? 'bg-[var(--accent)] text-[var(--accent-fg)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}
+                >
+                  <BadgeCheck className="h-3.5 w-3.5" /> Registrados ({overview.users.length})
                 </button>
                 <button
                   type="button"
@@ -953,14 +1056,49 @@ export function AdminPage({ onBackToChat }: { onBackToChat: () => void }) {
                 >
                   <CreditCard className="h-3.5 w-3.5" /> Planes
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('seguridad')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${tab === 'seguridad' ? 'bg-[var(--accent)] text-[var(--accent-fg)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" /> Seguridad
+                </button>
               </div>
-              <div className="ml-auto flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                {overview.admin?.email}
+              <div className="ml-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadCsv(
+                      `orbita-usuarios-${new Date().toISOString().slice(0, 10)}.csv`,
+                      overview.users.map((u) => {
+                        const linked = overview.accounts.find((a) => a.userId === `user:${u.uid}`);
+                        return {
+                          uid: u.uid,
+                          email: u.email,
+                          nombre: u.displayName,
+                          plan: linked?.planId ?? 'gratis',
+                          estado: linked?.status ?? 'activa',
+                          creado: u.createdAt,
+                          ultimo_acceso: u.lastLoginAt ?? '',
+                          peticiones: linked
+                            ? linked.flashLiteUsed + linked.flashUsed + linked.carbonUsed
+                            : 0,
+                        };
+                      })
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <Download className="h-3.5 w-3.5" /> CSV
+                </button>
+                <span className="hidden items-center gap-1 text-[11px] text-[var(--text-muted)] sm:inline-flex">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                  {overview.admin?.email}
+                </span>
               </div>
             </div>
 
-            {tab === 'cuentas' ? (
+            {tab === 'cuentas' && (
               <section className="mt-4 space-y-3">
                 <div className="flex flex-col gap-2 rounded-2xl border p-3 sm:flex-row sm:items-center" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
                   <div className="relative flex-1">
@@ -1015,7 +1153,168 @@ export function AdminPage({ onBackToChat }: { onBackToChat: () => void }) {
                   </div>
                 )}
               </section>
-            ) : (
+            )}
+
+            {tab === 'registrados' && (
+              <section className="mt-4 space-y-3">
+                <div
+                  className="rounded-2xl border p-3 text-[11.5px] leading-relaxed text-[var(--text-secondary)]"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                >
+                  Cuentas creadas con correo y contraseña en esta instancia local. El plan y el consumo se
+                  aplican al registro{' '}
+                  <code className="rounded bg-[var(--bg-inset)] px-1 py-0.5 font-mono text-[10px]">
+                    user:&lt;uid&gt;
+                  </code>
+                  ; si la persona aún no envía mensajes, el plan y el estado elegidos se guardan al instante.
+                </div>
+
+                {overview.users.length === 0 ? (
+                  <div
+                    className="rounded-2xl border border-dashed p-10 text-center text-sm text-[var(--text-muted)]"
+                    style={{ borderColor: 'var(--border-strong)' }}
+                  >
+                    Todavía no hay cuentas registradas. Cuando alguien cree su cuenta en Órbita aparecerá
+                    aquí.
+                  </div>
+                ) : (
+                  <div className="grid gap-3">
+                    {overview.users.map((user) => {
+                      const linked =
+                        overview.accounts.find((account) => account.userId === `user:${user.uid}`) ?? null;
+                      const planValue: PlanId = linked?.planId ?? 'gratis';
+                      const statusValue: AccountStatus = linked?.status ?? 'activa';
+                      const rowBusy =
+                        busyAccount === user.uid || (linked ? busyAccount === linked.userId : false);
+                      const requests = linked
+                        ? linked.flashLiteUsed + linked.flashUsed + linked.carbonUsed
+                        : 0;
+                      const selectClass =
+                        'w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-60';
+                      const labelClass =
+                        'mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]';
+                      return (
+                        <article
+                          key={user.uid}
+                          className="rounded-2xl border p-4"
+                          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                                  {user.displayName || user.email}
+                                </h3>
+                                <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                  <BadgeCheck className="h-3 w-3" /> Registrada
+                                </span>
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                    planValue === 'ultra'
+                                      ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
+                                      : planValue === 'pro'
+                                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                        : 'bg-[var(--bg-inset)] text-[var(--text-secondary)]'
+                                  }`}
+                                >
+                                  {PLAN_LABELS[planValue]}
+                                </span>
+                                <span className="rounded-full bg-[var(--bg-inset)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                                  {STATUS_LABELS[statusValue]}
+                                </span>
+                              </div>
+                              <p className="mt-1 truncate text-xs text-[var(--text-secondary)]">{user.email}</p>
+                              <p className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                                {user.uid}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResetPasswordFor(user);
+                                  setNewPassword('');
+                                }}
+                                disabled={rowBusy}
+                                title="Resetear contraseña local"
+                                className="press-pop inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                              >
+                                <KeyRound className="h-3.5 w-3.5" /> Contraseña
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void deleteUser(user)}
+                                disabled={rowBusy}
+                                title="Eliminar la cuenta registrada y su consumo"
+                                className="press-pop inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-[11px] font-medium text-red-700 hover:bg-red-500/20 disabled:opacity-50 dark:text-red-300"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Eliminar
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                            <label className="block">
+                              <span className={labelClass}>Plan</span>
+                              <select
+                                value={planValue}
+                                disabled={rowBusy}
+                                onChange={(event) =>
+                                  void patchAccount(`user:${user.uid}`, {
+                                    planId: event.target.value as PlanId,
+                                  })
+                                }
+                                className={selectClass}
+                              >
+                                <option value="gratis">Gratis</option>
+                                <option value="pro">Pro</option>
+                                <option value="ultra">Ultra</option>
+                              </select>
+                            </label>
+                            <label className="block">
+                              <span className={labelClass}>Estado</span>
+                              <select
+                                value={statusValue}
+                                disabled={rowBusy}
+                                onChange={(event) =>
+                                  void patchAccount(`user:${user.uid}`, {
+                                    status: event.target.value as AccountStatus,
+                                  })
+                                }
+                                className={selectClass}
+                              >
+                                {STATUS_OPTIONS.map((status) => (
+                                  <option key={status} value={status}>
+                                    {STATUS_LABELS[status]}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <div className="rounded-lg bg-[var(--bg-inset)] px-2.5 py-1.5">
+                              <span className={labelClass}>Peticiones del mes</span>
+                              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                                {formatNumber(requests)}
+                              </span>
+                            </div>
+                            <div className="rounded-lg bg-[var(--bg-inset)] px-2.5 py-1.5">
+                              <span className={labelClass}>Alta / último acceso</span>
+                              <span className="block text-[10.5px] font-medium leading-tight text-[var(--text-secondary)]">
+                                {formatDate(user.createdAt)}
+                              </span>
+                              <span className="block text-[10.5px] leading-tight text-[var(--text-muted)]">
+                                {formatDate(user.lastLoginAt ?? undefined)}
+                              </span>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {tab === 'planes' && (
               <section className="mt-4 grid gap-4 lg:grid-cols-3">
                 {(['gratis', 'pro', 'ultra'] as PlanId[]).map((planId) => (
                   <PlanEditor
@@ -1028,10 +1327,102 @@ export function AdminPage({ onBackToChat }: { onBackToChat: () => void }) {
                 ))}
               </section>
             )}
+
+            {tab === 'seguridad' && (
+              <section className="mt-4 grid gap-4 lg:grid-cols-[1fr_360px]">
+                <div className="rounded-2xl border p-4" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold">Auditoría administrativa</h2>
+                    <button
+                      type="button"
+                      onClick={() => void loadAudit()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] font-semibold"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> Recargar
+                    </button>
+                  </div>
+                  {auditEvents.length === 0 ? (
+                    <p className="mt-4 rounded-xl bg-[var(--bg-inset)] p-4 text-xs text-[var(--text-muted)]">
+                      Sin eventos todavía. Los logins, cambios de plan, resets y eliminaciones quedarán registrados aquí.
+                    </p>
+                  ) : (
+                    <ul className="mt-3 divide-y divide-[var(--border-subtle)]">
+                      {auditEvents.map((event) => (
+                        <li key={event.id} className="py-2.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-[var(--text-primary)]">{event.action}</span>
+                            <span className="font-mono text-[10px] text-[var(--text-muted)]">{formatDate(event.at)}</span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                            {event.actor} · IP {event.ipHash}
+                            {event.detail ? ` · ${event.detail}` : ''}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                <div className="space-y-3">
+                  <div className="rounded-2xl border p-4 text-xs leading-relaxed" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                    <h3 className="text-sm font-semibold">Protección activa</h3>
+                    <ul className="mt-2 list-disc space-y-1 pl-4 text-[var(--text-secondary)]">
+                      <li>Login de usuario y admin limitado por IP (8 intentos / 10 min).</li>
+                      <li>Contraseñas de usuario con scrypt + sal.</li>
+                      <li>Sesiones aleatorias en memoria.</li>
+                      <li>Los secretos del proveedor no se envían al navegador.</li>
+                      <li>Los errores externos se sanitizan antes de mostrarse.</li>
+                    </ul>
+                  </div>
+                  <div className="rounded-2xl border border-amber-500/30 bg-amber-500/[0.07] p-4 text-xs leading-relaxed">
+                    <h3 className="text-sm font-semibold">Recuperación</h3>
+                    <p className="mt-1 text-[var(--text-secondary)]">
+                      Si olvidas la contraseña de una cuenta local, usa el botón <strong>Contraseña</strong> en la pestaña
+                      Registrados. Para el panel admin, cambia <code>ADMIN_PASSWORD</code> en <code>.env</code> y reinicia.
+                    </p>
+                  </div>
+                </div>
+              </section>
+            )}
           </>
         )}
       </main>
 
+      {resetPasswordFor && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 shadow-2xl">
+            <h3 className="text-sm font-semibold">Resetear contraseña</h3>
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
+              Nueva contraseña para <strong>{resetPasswordFor.email}</strong>. Se cerrarán sus sesiones activas.
+            </p>
+            <input
+              autoFocus
+              type="password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="Mínimo 8 caracteres"
+              className="mt-3 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResetPasswordFor(null)}
+                className="rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={resetBusy || newPassword.length < 8}
+                onClick={() => void submitResetPassword()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-fg)] disabled:opacity-50"
+              >
+                {resetBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Guardar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

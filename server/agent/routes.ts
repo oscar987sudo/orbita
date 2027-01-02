@@ -10,6 +10,7 @@ import {
   createProject,
   createVersionSnapshot,
   deleteProject,
+  getAgentPlanLimits,
   getDbOverviewForUser,
   getOrCreateCredits,
   getProjectForUser,
@@ -96,11 +97,14 @@ export function createAgenteRouter() {
     }
 
     const planId = resolveUserPlan(user);
+    const limits = getAgentPlanLimits(planId);
     const allowed = user.isAdmin || planId === 'pro' || planId === 'ultra';
     let credits = null;
     let dbError: string | null = null;
     try {
       credits = await getOrCreateCredits(user.uid, planId);
+      credits.creditsLimit = user.isAdmin ? null : limits.credits;
+      credits.sandboxMinutesLimit = user.isAdmin ? null : limits.sandboxMinutes;
     } catch (err) {
       dbError = err instanceof Error ? err.message : 'Neon PostgreSQL no disponible.';
     }
@@ -526,6 +530,23 @@ export function createAgenteRouter() {
     if (!user.isAdmin && planId === 'gratis') {
       res.status(403).json({
         error: 'El agente creador de apps requiere plan Pro o Ultra (con créditos separados).',
+      });
+      return;
+    }
+    const credits = await getOrCreateCredits(user.uid, planId).catch(() => null);
+    if (credits?.creditsLimit !== null && credits && credits.creditsUsed >= credits.creditsLimit) {
+      res.status(402).json({
+        error: 'Límite de créditos del agente alcanzado. Revisa tu plan Pro/Ultra o contacta al administrador.',
+        code: 'AGENT_CREDIT_LIMIT',
+        credits,
+      });
+      return;
+    }
+    if (credits?.sandboxMinutesLimit !== null && credits && credits.sandboxMinutes >= credits.sandboxMinutesLimit) {
+      res.status(402).json({
+        error: 'Límite de minutos de sandbox alcanzado para tu plan.',
+        code: 'SANDBOX_MINUTE_LIMIT',
+        credits,
       });
       return;
     }

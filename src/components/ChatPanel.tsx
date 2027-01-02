@@ -73,6 +73,8 @@ import {
 } from '../lib/utils';
 import type { PreviewArtifact } from '../lib/codePreview';
 import { MarkdownView } from './MarkdownView';
+import { AiUsagePill } from './AiUsagePill';
+import { AgentCreditMeter } from './AgentCreditMeter';
 import { OrbitaMark } from './OrbitaMark';
 import { OrbitalVisualizer } from './OrbitalVisualizer';
 
@@ -98,6 +100,10 @@ interface ChatPanelProps {
   activeFolder?: FolderItem | null;
   activeFolderContextCount?: number;
   serverUsage?: ServerUsageSnapshot | null;
+  guestMode?: boolean;
+  guestMessagesUsed?: number;
+  guestMessageLimit?: number;
+  onRequireAuth?: () => void;
   sidebarOpen: boolean;
   rightPanelOpen: boolean;
   previewCount: number;
@@ -148,9 +154,10 @@ const CATEGORY_HINTS: Record<QuickCategory['id'], string> = {
 };
 
 const FEATURED_OPEN_MODEL_IDS: ModelId[] = [
-  'openrouter:z-ai/glm-5.3:free',
+  'pollinations:meta/llama-4-maverick',
   'pollinations:deepseek/deepseek-v4.1-flash-1017',
   'openrouter:nvidia/nemotron-3.5-lightning:free',
+  'pollinations:mistralai/mistral-large-4',
   'pollinations:openai-fast',
 ];
 
@@ -227,6 +234,10 @@ export function ChatPanel({
   activeFolder,
   activeFolderContextCount = 0,
   serverUsage,
+  guestMode = false,
+  guestMessagesUsed = 0,
+  guestMessageLimit = 5,
+  onRequireAuth,
   sidebarOpen,
   rightPanelOpen,
   previewCount,
@@ -275,9 +286,17 @@ export function ChatPanel({
   const [providerAvailability, setProviderAvailability] =
     useState<OpenProviderAvailability | null>(null);
   const canUseWebSearch = activeModel.provider === 'gemini' && activeModel.supportsTools;
-  const recommendedOpenFallbackId: ModelId = providerAvailability?.openrouter
-    ? 'openrouter:z-ai/glm-5.3:free'
-    : 'pollinations:openai-fast';
+  // El respaldo ante errores respeta el plan: GLM es premium y no se ofrece a Gratis.
+  const glmFallbackLocked = isModelLockedForPlan(
+    'openrouter:z-ai/glm-5.3:free',
+    currentPlanId
+  );
+  const recommendedOpenFallbackId: ModelId =
+    providerAvailability?.openrouter && !glmFallbackLocked
+      ? 'openrouter:z-ai/glm-5.3:free'
+      : providerAvailability?.openrouter
+        ? 'openrouter:nvidia/nemotron-3.5-lightning:free'
+        : 'pollinations:openai-fast';
 
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
@@ -386,10 +405,17 @@ export function ChatPanel({
     }, 0);
   };
 
+  const guestRemaining = Math.max(0, guestMessageLimit - guestMessagesUsed);
+  const guestExhausted = guestMode && guestRemaining <= 0;
+
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = input.trim();
     if (!trimmed || isRunning) return;
+    if (guestExhausted) {
+      onRequireAuth?.();
+      return;
+    }
     onSendMessage(trimmed, attachments);
     setInput('');
     setAttachments([]);
@@ -746,6 +772,22 @@ export function ChatPanel({
         </div>
       )}
 
+      {guestMode && (
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+          <span>
+            Modo prueba: <strong>{guestRemaining}</strong> de {guestMessageLimit} mensajes gratis.
+            El agente, archivos y memoria del chat se activan al crear cuenta.
+          </span>
+          <button
+            type="button"
+            onClick={onRequireAuth}
+            className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-fg)]"
+          >
+            Iniciar sesión / crear cuenta
+          </button>
+        </div>
+      )}
+
       {/* Clean mode switcher above composer: Chat de ayuda | Agente de código */}
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-[var(--text-muted)]">
         <div className="inline-flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 shadow-sm">
@@ -763,41 +805,53 @@ export function ChatPanel({
           </button>
           <button
             type="button"
-            onClick={() => onChangeMode('agent')}
+            onClick={() => (guestMode ? onRequireAuth?.() : onChangeMode('agent'))}
+            title={guestMode ? 'Crea una cuenta para usar el agente de código' : undefined}
             className={`inline-flex items-center gap-1.5 rounded-[10px] px-2.5 py-1 text-[11px] font-semibold transition-all ${
-              mode === 'agent'
+              mode === 'agent' && !guestMode
                 ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             <Code2 className="h-3 w-3" />
             Agente de código
+            {guestMode && <Lock className="h-3 w-3" />}
           </button>
         </div>
 
         <div className="flex items-center gap-1.5">
-          <span className="hidden items-center gap-1 rounded-lg bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] text-[var(--text-muted)] sm:inline-flex">
+          <span className="hidden items-center gap-1 rounded-lg bg-[var(--bg-surface)] px-2 py-1 text-[10.5px] text-[var(--text-muted)] md:inline-flex">
             {activeModel.provider !== 'gemini' && activeModel.supportsTools ? (
               <>
                 <Code2 className="h-3 w-3 text-[var(--accent)]" />
-                Archivos del proyecto activos
+                Archivos activos
               </>
             ) : activeModel.supportsTools ? (
               <>
                 <Sparkles className="h-3 w-3 text-[var(--accent)]" />
-                Herramientas locales activas
+                Herramientas
               </>
             ) : (
               <>
                 <Zap className="h-3 w-3 text-[var(--ok)]" />
-                Respuesta directa sin herramientas
+                Respuesta directa
               </>
             )}
           </span>
+          <AiUsagePill
+            planId={currentPlanId}
+            serverUsage={serverUsage}
+            modelLabel={activeModel.shortLabel}
+            contextLabel={activeModel.contextLabel}
+            guestMode={guestMode}
+            guestUsed={guestMessagesUsed}
+            guestLimit={guestMessageLimit}
+          />
+          {!guestMode && <AgentCreditMeter />}
           <button
             type="button"
-            onClick={onToggleWebSearch}
-            disabled={!canUseWebSearch}
+            onClick={() => (guestMode ? onRequireAuth?.() : onToggleWebSearch())}
+            disabled={!canUseWebSearch && !guestMode}
             title={
               canUseWebSearch
                 ? 'Buscar información en la web y mostrar fuentes'
@@ -852,17 +906,25 @@ export function ChatPanel({
             resizeTextarea(e.target);
           }}
           onKeyDown={handleKeyDown}
-          disabled={isRunning || readOnly}
+          disabled={isRunning || readOnly || guestExhausted}
           placeholder={
-            readOnly
-              ? 'Modo solo lectura activo.'
-              : mode === 'agent'
-                ? 'Describe la app, función o bug que quieres resolver (escribe / para comandos)…'
-                : 'Pregunta cualquier duda o pega tu código (escribe / para comandos)…'
+            guestExhausted
+              ? 'Crear cuenta gratuita para continuar…'
+              : readOnly
+                ? 'Modo solo lectura activo.'
+                : mode === 'agent' && !guestMode
+                  ? 'Describe la app, función o bug que quieres resolver (escribe / para comandos)…'
+                  : 'Pregunta cualquier duda o pega tu código (escribe / para comandos)…'
           }
           aria-label="Escribe tu mensaje"
           className="max-h-44 min-h-[28px] w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
         />
+
+        {!guestMode && (
+          <div className="mt-2">
+            <AgentCreditMeter variant="bar" />
+          </div>
+        )}
 
         <div className="mt-2.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -876,9 +938,9 @@ export function ChatPanel({
             />
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => (guestMode ? onRequireAuth?.() : fileInputRef.current?.click())}
               disabled={readOnly}
-              title="Adjuntar código, texto, CSV, JSON, PDF o imagen"
+              title={guestMode ? 'Crea una cuenta para adjuntar archivos' : 'Adjuntar código, texto, CSV, JSON, PDF o imagen'}
               aria-label="Adjuntar archivo"
               className="press-pop flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
@@ -887,7 +949,7 @@ export function ChatPanel({
 
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => (guestMode ? onRequireAuth?.() : fileInputRef.current?.click())}
               disabled={readOnly}
               className="hidden items-center gap-1 rounded-lg px-2 py-1 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)] sm:inline-flex"
             >
@@ -900,7 +962,7 @@ export function ChatPanel({
             <div className="relative" ref={menuRef}>
               <button
                 type="button"
-                onClick={() => setShowThinkingMenu((v) => !v)}
+                onClick={() => (guestMode ? onRequireAuth?.() : setShowThinkingMenu((v) => !v))}
                 aria-haspopup="listbox"
                 aria-expanded={showThinkingMenu}
                 className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-xs transition-colors ${
@@ -1010,8 +1072,8 @@ export function ChatPanel({
 
             <button
               type="button"
-              onClick={toggleVoice}
-              title={isListening ? 'Detener dictado' : 'Dictar por voz'}
+              onClick={() => (guestMode ? onRequireAuth?.() : toggleVoice())}
+              title={guestMode ? 'Crea una cuenta para usar voz' : isListening ? 'Detener dictado' : 'Dictar por voz'}
               aria-label={isListening ? 'Detener dictado por voz' : 'Iniciar dictado por voz'}
               className={`press-pop flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
                 isListening
@@ -1034,13 +1096,14 @@ export function ChatPanel({
               </button>
             ) : (
               <button
-                type="submit"
-                disabled={!input.trim() || readOnly}
-                title="Enviar mensaje"
-                aria-label="Enviar mensaje"
+                type={guestExhausted ? 'button' : 'submit'}
+                onClick={guestExhausted ? onRequireAuth : undefined}
+                disabled={!guestExhausted && (!input.trim() || readOnly)}
+                title={guestExhausted ? 'Crear cuenta para continuar' : 'Enviar mensaje'}
+                aria-label={guestExhausted ? 'Crear cuenta para continuar' : 'Enviar mensaje'}
                 className="btn-primary-touch flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] disabled:cursor-not-allowed disabled:opacity-40"
               >
-                <ArrowUp className="h-4 w-4 stroke-[2.5]" />
+                {guestExhausted ? <Lock className="h-4 w-4" /> : <ArrowUp className="h-4 w-4 stroke-[2.5]" />}
               </button>
             )}
           </div>

@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
+  CheckSquare,
   Code2,
   Compass,
+  FileText,
   Folder,
   MessageSquare,
   Search,
   Sparkles,
+  StickyNote,
   X,
 } from 'lucide-react';
 import type { ConversationThread, LocaleId, NavSection, WorkspaceState } from '../types';
@@ -37,6 +40,9 @@ const NAV_SECTIONS: NavSection[] = [
   'chat',
   'carpetas',
   'prompts',
+  'tareas',
+  'notas',
+  'documentos',
   'precios',
   'mi_plan',
   'ajustes',
@@ -166,6 +172,74 @@ export function SearchModal({
         icon: Code2,
         onSelect: () => {
           onNavigate('carpetas');
+          onClose();
+        },
+      });
+    }
+
+    // Notes
+    for (const note of workspace.notes
+      .filter(
+        (n) =>
+          !n.deletedAt &&
+          (!q || n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q) || n.tag.toLowerCase().includes(q))
+      )
+      .slice(0, 5)) {
+      list.push({
+        id: `note-${note.id}`,
+        group: 'Notas',
+        label: note.title,
+        meta: note.tag,
+        icon: StickyNote,
+        onSelect: () => {
+          onNavigate('notas');
+          onClose();
+        },
+      });
+    }
+
+    // Tasks
+    for (const task of workspace.tasks
+      .filter(
+        (t) =>
+          !q ||
+          t.title.toLowerCase().includes(q) ||
+          t.description.toLowerCase().includes(q) ||
+          t.category.toLowerCase().includes(q)
+      )
+      .slice(0, 5)) {
+      list.push({
+        id: `task-${task.id}`,
+        group: 'Tareas',
+        label: task.title,
+        meta: task.completed ? 'Completada' : task.priority,
+        icon: CheckSquare,
+        onSelect: () => {
+          onNavigate('tareas');
+          onClose();
+        },
+      });
+    }
+
+    // Documents
+    for (const doc of workspace.documents
+      .filter(
+        (d) =>
+          !q ||
+          d.title.toLowerCase().includes(q) ||
+          (d.content ?? '').toLowerCase().includes(q) ||
+          d.format.toLowerCase().includes(q) ||
+          d.category.toLowerCase().includes(q)
+      )
+      .slice(0, 4)) {
+      list.push({
+        id: `doc-${doc.id}`,
+        group: 'Documentos',
+        label: doc.title,
+        meta: doc.format,
+        icon: FileText,
+        onSelect: () => {
+          onNavigate('documentos');
           onClose();
         },
       });

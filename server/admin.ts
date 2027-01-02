@@ -8,6 +8,12 @@ import {
   verifyAdminPassword,
 } from './localAdmin.ts';
 import {
+  deleteLocalUser,
+  listLocalUsers,
+  resetLocalUserPassword,
+} from './localUsers.ts';
+import { listAdminAudit, recordAdminAudit } from './security.ts';
+import {
   PLANS_CONFIG,
   deleteAccountRecord,
   listAccounts,
@@ -17,6 +23,7 @@ import {
   updatePlanConfig,
   type AccountStatus,
   type EditablePlanFields,
+  type StoredAccount,
 } from './plans.ts';
 import type { PlanId } from '../src/types.ts';
 
@@ -142,10 +149,12 @@ adminRouter.post('/login', (req: Request, res: Response) => {
   }
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   if (!verifyAdminPassword(password)) {
+    recordAdminAudit(req, 'admin.login.failed', 'admin', 'Contraseña incorrecta');
     res.status(401).json({ error: 'Contraseña de administrador incorrecta.' });
     return;
   }
   const session = createAdminSession();
+  recordAdminAudit(req, 'admin.login.success', 'admin');
   res.json({
     ok: true,
     token: session.token,
@@ -155,7 +164,32 @@ adminRouter.post('/login', (req: Request, res: Response) => {
 });
 
 adminRouter.post('/logout', (req: Request, res: Response) => {
+  recordAdminAudit(req, 'admin.logout', 'admin');
   revokeAdminSession(extractAdminToken(req));
+  res.json({ ok: true });
+});
+
+adminRouter.get('/audit', (_req: AdminRequest, res: Response) => {
+  res.json({ ok: true, events: listAdminAudit(200) });
+});
+
+adminRouter.post('/users/:uid/reset-password', (req: AdminRequest, res: Response) => {
+  const uid = String(req.params.uid ?? '');
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!uid.startsWith('usr_')) {
+    res.status(400).json({ error: 'UID de usuario inválido.' });
+    return;
+  }
+  if (password.length < 8) {
+    res.status(400).json({ error: 'La nueva contraseña debe tener al menos 8 caracteres.' });
+    return;
+  }
+  const ok = resetLocalUserPassword(uid, password);
+  if (!ok) {
+    res.status(404).json({ error: 'Usuario no encontrado.' });
+    return;
+  }
+  recordAdminAudit(req, 'user.password_reset', req.adminUser?.email ?? 'admin', uid);
   res.json({ ok: true });
 });
 
@@ -176,7 +210,27 @@ adminRouter.use((req: AdminRequest, res: Response, next: NextFunction) => {
 });
 
 adminRouter.get('/overview', (_req: AdminRequest, res: Response) => {
-  const accounts = listAccounts();
+  const users = listLocalUsers();
+  const directory = new Map(users.map((u) => [u.uid, u]));
+  const rawAccounts = listAccounts();
+
+  // Las cuentas de usuarios registrados se clavean como `user:<uid>`; les
+  // adjuntamos correo y nombre del directorio local para que el panel las muestre.
+  const accounts: StoredAccount[] = rawAccounts.map((account) => {
+    if (!account.userId.startsWith('user:')) return account;
+    const uid = account.userId.slice('user:'.length);
+    const user = directory.get(uid);
+    if (!user) return account;
+    return {
+      ...account,
+      uid: account.uid ?? user.uid,
+      email: account.email ?? user.email,
+      displayName: account.displayName ?? user.displayName,
+      emailVerified: true,
+      authProvider: account.authProvider ?? 'local',
+    };
+  });
+
   res.json({
     ok: true,
     admin: _req.adminUser
@@ -188,7 +242,8 @@ adminRouter.get('/overview', (_req: AdminRequest, res: Response) => {
       : null,
     plans: PLANS_CONFIG,
     accounts,
-    stats: buildAdminStats(accounts),
+    users,
+    stats: buildAdminStats(rawAccounts),
   });
 });
 
@@ -200,6 +255,7 @@ adminRouter.patch('/accounts/:userId', (req: AdminRequest, res: Response) => {
   }
   const patch = accountPatchSchema.parse(req.body);
   const account = updateAccountAdmin(userId, patch);
+  recordAdminAudit(req, 'account.patch', req.adminUser?.email ?? 'admin', userId);
   res.json({ ok: true, account });
 });
 
@@ -210,6 +266,7 @@ adminRouter.post('/accounts/:userId/reset-usage', (req: AdminRequest, res: Respo
     return;
   }
   const account = resetAccountUsage(userId);
+  recordAdminAudit(req, 'account.reset_usage', req.adminUser?.email ?? 'admin', userId);
   res.json({ ok: true, account });
 });
 
@@ -224,6 +281,25 @@ adminRouter.delete('/accounts/:userId', (req: AdminRequest, res: Response) => {
     res.status(404).json({ error: 'La cuenta no existe en el registro de uso del servidor.' });
     return;
   }
+  recordAdminAudit(req, 'account.delete_usage', req.adminUser?.email ?? 'admin', userId);
+  res.json({ ok: true });
+});
+
+// Elimina el acceso (correo + contraseña) de una cuenta local registrada y
+// también su registro de uso/cuotas. No borra datos del navegador de esa persona.
+adminRouter.delete('/users/:uid', (req: AdminRequest, res: Response) => {
+  const uid = String(req.params.uid ?? '');
+  if (!/^usr_[a-f0-9]{6,64}$/.test(uid)) {
+    res.status(400).json({ error: 'Identificador de usuario inválido.' });
+    return;
+  }
+  const removed = deleteLocalUser(uid);
+  if (!removed) {
+    res.status(404).json({ error: 'No existe ninguna cuenta registrada con ese identificador.' });
+    return;
+  }
+  deleteAccountRecord(`user:${uid}`);
+  recordAdminAudit(req, 'user.delete', req.adminUser?.email ?? 'admin', uid);
   res.json({ ok: true });
 });
 
@@ -239,6 +315,7 @@ adminRouter.put('/plans/:planId', (req: AdminRequest, res: Response) => {
     return;
   }
   const plan = updatePlanConfig(planId, patch);
+  recordAdminAudit(req, 'plan.update', req.adminUser?.email ?? 'admin', planId);
   res.json({ ok: true, plan });
 });
 
@@ -249,5 +326,6 @@ adminRouter.post('/plans/:planId/reset', (req: AdminRequest, res: Response) => {
     return;
   }
   const plan = resetPlanConfig(planId);
+  recordAdminAudit(req, 'plan.reset', req.adminUser?.email ?? 'admin', planId);
   res.json({ ok: true, plan });
 });

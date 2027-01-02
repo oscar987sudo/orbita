@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Download, RotateCcw, Shield, Trash2, Upload } from 'lucide-react';
+import { Bell, Download, KeyRound, RotateCcw, Shield, Trash2, Upload } from 'lucide-react';
 import type {
   AgentWorkMode,
   AppSettings,
@@ -59,6 +59,9 @@ export function SettingsWorkspace({
   const [confirmWipeFinal, setConfirmWipeFinal] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [browserNotif, setBrowserNotif] = useState<NotificationPermission | 'unsupported'>(
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission
+  );
 
   const update = (patch: Partial<AppSettings>) => onChangeSettings({ ...settings, ...patch });
 
@@ -371,23 +374,57 @@ export function SettingsWorkspace({
         )}
       </section>
 
+      {/* Notifications */}
+      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+          <Bell className="h-4 w-4 text-[var(--accent)]" /> Notificaciones y recordatorios
+        </h2>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">
+          El centro de notificaciones muestra tareas vencidas y próximas. Las alertas del navegador son opcionales y se procesan localmente.
+        </p>
+        <button
+          type="button"
+          disabled={browserNotif === 'unsupported' || browserNotif === 'granted'}
+          onClick={async () => {
+            if (typeof Notification === 'undefined') return;
+            const permission = await Notification.requestPermission();
+            setBrowserNotif(permission);
+          }}
+          className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+        >
+          <Bell className="h-3.5 w-3.5" />
+          {browserNotif === 'granted'
+            ? 'Notificaciones del navegador activadas'
+            : browserNotif === 'denied'
+              ? 'Bloqueadas por el navegador'
+              : browserNotif === 'unsupported'
+                ? 'No soportadas'
+                : 'Activar alertas del navegador'}
+        </button>
+      </section>
+
       {/* Backup, PWA & Danger zone */}
       <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-          <Shield className="h-4 w-4 text-[var(--accent)]" /> Copia de seguridad, PWA y control de datos
+          <Shield className="h-4 w-4 text-[var(--accent)]" /> Copia de seguridad cifrada, PWA y control de datos
         </h2>
+        <div className="mt-3 rounded-lg bg-[var(--bg-inset)] p-3 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+          <KeyRound className="mr-1 inline h-3.5 w-3.5 text-[var(--accent)]" />
+          Al exportar puedes definir una contraseña para cifrar el backup con AES-GCM. Si la dejas vacía, el JSON será legible.
+          El backup no incluye contraseñas del servidor ni secretos.
+        </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <button
             type="button"
             onClick={onExportBackup}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           >
-            <Download className="h-3.5 w-3.5" /> Exportar copia (.json)
+            <Download className="h-3.5 w-3.5" /> Exportar copia (.json/.orbita)
           </button>
           <input
             ref={importRef}
             type="file"
-            accept=".json,application/json"
+            accept=".json,.orbita.json,application/json"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];

@@ -28,6 +28,13 @@ import {
   getUserByToken,
 } from './server/localUsers.ts';
 import {
+  authRateKey,
+  checkAuthRateLimit,
+  clearAuthFailures,
+  recordAuthFailure,
+  safeProviderMessage,
+} from './server/security.ts';
+import {
   OpenProviderError,
   PROJECT_TOOL_NAMES,
   buildLongContextMessages,
@@ -50,6 +57,7 @@ import {
 import type {
   AgentWorkMode,
   AutonomyLevel,
+  ChatMode,
   CodeFileItem,
   CurrencyCode,
   ModelId,
@@ -99,6 +107,32 @@ function getClientUserKey(req: Request): string {
   }
   const ip = req.ip || req.socket.remoteAddress || 'local';
   return `ip:${ip.replace(/[^a-zA-Z0-9.:_-]/g, '_')}`;
+}
+
+const GUEST_MESSAGE_LIMIT = 5;
+const guestUsage = new Map<string, { count: number; day: string }>();
+
+function guestDayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getGuestUsage(ip: string): { count: number; remaining: number } {
+  const day = guestDayKey();
+  const current = guestUsage.get(ip);
+  if (!current || current.day !== day) {
+    guestUsage.set(ip, { count: 0, day });
+    return { count: 0, remaining: GUEST_MESSAGE_LIMIT };
+  }
+  return { count: current.count, remaining: Math.max(0, GUEST_MESSAGE_LIMIT - current.count) };
+}
+
+function consumeGuestMessage(ip: string): { count: number; remaining: number } {
+  const day = guestDayKey();
+  const current = guestUsage.get(ip);
+  const next = !current || current.day !== day ? { count: 0, day } : current;
+  next.count += 1;
+  guestUsage.set(ip, next);
+  return { count: next.count, remaining: Math.max(0, GUEST_MESSAGE_LIMIT - next.count) };
 }
 
 function requireLocalUser(req: Request, res: Response): boolean {
@@ -391,7 +425,7 @@ function sanitizeWorkspace(raw: unknown): WorkspaceState {
 
 function pickFallbackSuggestion(failedModel: string): string {
   if (failedModel === 'gemini-3.5-flash-lite') {
-    return 'Cambia a Gemini 3.8 Flash, Gemini Helium o a un modelo abierto (DeepSeek V4.1, GLM 5.3, Nemotron).';
+    return 'Cambia a Gemini 3.8 Flash, Gemini Helium o a un modelo abierto (DeepSeek V4.1 o Nemotron; GLM 5.3 es premium en Pro/Ultra).';
   }
   return 'Cambia a Gemini 3.5 Flash-Lite (rápido) o a un modelo abierto gratuito.';
 }
@@ -541,14 +575,22 @@ async function createApp() {
 
   // Cuentas locales obligatorias (correo + contraseña con hash en data/local-users.json).
   app.post('/api/auth/register', (req: Request, res: Response) => {
+    const rateKey = authRateKey(req, 'user');
+    const rate = checkAuthRateLimit(rateKey);
+    if (!rate.allowed) {
+      res.status(429).json({ error: `Demasiados intentos. Reintenta en ${rate.retryAfterSec} s.` });
+      return;
+    }
     const email = typeof req.body?.email === 'string' ? req.body.email : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName : undefined;
     const result = registerLocalUser({ email, password, displayName });
     if (!result.ok) {
+      recordAuthFailure(rateKey);
       res.status(result.status).json({ error: result.error });
       return;
     }
+    clearAuthFailures(rateKey);
     res.json({
       ok: true,
       token: result.token,
@@ -558,13 +600,21 @@ async function createApp() {
   });
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
+    const rateKey = authRateKey(req, 'user');
+    const rate = checkAuthRateLimit(rateKey);
+    if (!rate.allowed) {
+      res.status(429).json({ error: `Demasiados intentos. Reintenta en ${rate.retryAfterSec} s.` });
+      return;
+    }
     const email = typeof req.body?.email === 'string' ? req.body.email : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const result = loginLocalUser(email, password);
     if (!result.ok) {
+      recordAuthFailure(rateKey);
       res.status(result.status).json({ error: result.error });
       return;
     }
+    clearAuthFailures(rateKey);
     res.json({
       ok: true,
       token: result.token,
@@ -645,23 +695,52 @@ async function createApp() {
       });
       return;
     }
-
-    if (!requireLocalUser(req, res)) return;
-
     const body = parsedBody.data;
-    const userKey = getClientUserKey(req);
+
+    const localUser = getUserByToken(extractUserToken(req));
+    const isGuest = !localUser;
+    const guestIp = clientIp;
+    const guestQuota = isGuest ? getGuestUsage(guestIp) : null;
+
+    if (isGuest) {
+      // Los invitados solo pueden usar chat directo, sin agente, herramientas,
+      // archivos, web, confirmaciones ni historial persistente.
+      if (body.mode === 'agent' || body.allowPendingTool || body.enableWebSearch) {
+        res.status(401).json({
+          error:
+            'Crea una cuenta local gratuita o inicia sesión para usar el agente, herramientas y archivos del proyecto.',
+          code: 'LOCAL_AUTH_REQUIRED',
+          guestRemaining: guestQuota?.remaining ?? 0,
+        });
+        return;
+      }
+      if ((guestQuota?.remaining ?? 0) <= 0) {
+        res.status(401).json({
+          error: `Usaste los ${GUEST_MESSAGE_LIMIT} mensajes de prueba. Crea tu cuenta local gratuita para continuar.`,
+          code: 'GUEST_LIMIT_REACHED',
+          guestLimit: GUEST_MESSAGE_LIMIT,
+          guestRemaining: 0,
+        });
+        return;
+      }
+    }
+
+    const userKey = localUser ? `user:${localUser.uid}` : `guest:${guestIp.replace(/[^a-zA-Z0-9.:_-]/g, '_')}`;
     const message = body.message;
-    const mode = body.mode === 'chat' ? 'chat' : 'agent';
+    const mode: ChatMode = isGuest ? 'chat' : body.mode === 'agent' ? 'agent' : 'chat';
     const workMode: AgentWorkMode = body.workMode ?? 'general';
     const autonomy: AutonomyLevel = body.autonomy ?? 'ask_changes';
     const currency: CurrencyCode = body.currency ?? 'COP';
-    const enableWebSearch = Boolean(body.enableWebSearch);
-    const resolved = resolveRequestedModel(body.modelId);
+    const enableWebSearch = isGuest ? false : Boolean(body.enableWebSearch);
+    const guestModelId = 'pollinations:openai-fast';
+    const resolved = resolveRequestedModel(isGuest ? guestModelId : body.modelId);
 
-    // Server-side quota & plan enforcement (skipped only when confirming a previously paused local tool)
-    const quota = body.allowPendingTool
+    // Los invitados no consumen cuotas de planes ni generan registros persistentes.
+    const quota = isGuest
       ? { allowed: true, warning80: false, snapshot: buildUsageSnapshot(userKey) }
-      : checkQuotaBeforeRun(userKey, resolved.fullId);
+      : body.allowPendingTool
+        ? { allowed: true, warning80: false, snapshot: buildUsageSnapshot(userKey) }
+        : checkQuotaBeforeRun(userKey, resolved.fullId);
     const activePlan = PLANS_CONFIG[quota.snapshot.planId] ?? PLANS_CONFIG.gratis;
 
     if (quota.snapshot.status === 'suspendida') {
@@ -730,7 +809,7 @@ async function createApp() {
     if (resolved.provider === 'gemini' && !process.env.GEMINI_API_KEY) {
       res.status(500).json({
         error:
-          'No se detectó GEMINI_API_KEY en el servidor. Configura la clave en Settings > Secrets o elige un modelo abierto gratuito (Nemotron 3.5 Lightning, GLM 5.3 o DeepSeek V4.1).',
+          'No se detectó GEMINI_API_KEY en el servidor. Configura la clave en Settings > Secrets o elige un modelo abierto gratuito (Nemotron 3.5 Lightning o DeepSeek V4.1). GLM 5.3 es premium y requiere un plan Pro o Ultra.',
       });
       return;
     }
@@ -1354,8 +1433,17 @@ async function createApp() {
           timestamp: new Date().toISOString(),
         });
 
-        const updatedUsage = recordServerUsage(userKey, activeCandidate.spec.id, tokensIn, tokensOut);
-        writeSseEvent(res, 'usage', { usage: updatedUsage });
+        if (isGuest) {
+          const guest = consumeGuestMessage(guestIp);
+          writeSseEvent(res, 'guest_usage', {
+            used: guest.count,
+            limit: GUEST_MESSAGE_LIMIT,
+            remaining: guest.remaining,
+          });
+        } else {
+          const updatedUsage = recordServerUsage(userKey, activeCandidate.spec.id, tokensIn, tokensOut);
+          writeSseEvent(res, 'usage', { usage: updatedUsage });
+        }
         writeSseEvent(res, 'assistant_message', {
           runId,
           msgId: openMessageId,
@@ -1382,7 +1470,8 @@ async function createApp() {
           res.end();
           return;
         }
-        const msg = err instanceof Error ? err.message : 'Error consultando el modelo abierto.';
+        const rawMsg = err instanceof Error ? err.message : 'Error consultando el modelo abierto.';
+        const msg = safeProviderMessage(rawMsg, 'El modelo abierto no respondió. Reintenta con otro agente gratuito.');
         const status =
           err instanceof OpenProviderError && err.status >= 400 && err.status < 600
             ? err.status
@@ -1705,8 +1794,17 @@ async function createApp() {
           : Math.ceil((systemInstructionWithContext.length + textParts.join('\n\n').length + history.reduce((s, h) => s + h.content.length, 0)) / 4);
       const estimatedOut =
         totalTokensOut > 0 ? totalTokensOut : Math.ceil(finalAssistantText.length / 4);
-      const updatedUsage = recordServerUsage(userKey, resolved.fullId, estimatedIn, estimatedOut);
-      writeSseEvent(res, 'usage', { usage: updatedUsage, warning80: updatedUsage.warning80 });
+      if (isGuest) {
+        const guest = consumeGuestMessage(guestIp);
+        writeSseEvent(res, 'guest_usage', {
+          used: guest.count,
+          limit: GUEST_MESSAGE_LIMIT,
+          remaining: guest.remaining,
+        });
+      } else {
+        const updatedUsage = recordServerUsage(userKey, resolved.fullId, estimatedIn, estimatedOut);
+        writeSseEvent(res, 'usage', { usage: updatedUsage, warning80: updatedUsage.warning80 });
+      }
 
       writeSseEvent(res, 'activity', {
         id: makeEntryId('act'),
@@ -1745,7 +1843,11 @@ async function createApp() {
         res.end();
         return;
       }
-      const formatted = formatGeminiError(err, resolved.model);
+      const formattedRaw = formatGeminiError(err, resolved.model);
+      const formatted = {
+        ...formattedRaw,
+        message: safeProviderMessage(formattedRaw.message, 'No se pudo completar la respuesta del modelo.'),
+      };
       writeSseEvent(res, 'activity', {
         id: makeEntryId('act'),
         runId,

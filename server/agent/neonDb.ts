@@ -30,12 +30,24 @@ export interface AgentVersionRecord {
 export interface AgentCreditsRecord {
   ownerUid: string;
   planId: 'gratis' | 'pro' | 'ultra';
-  creditsLimit: number | null; // null until cost metering is finalized
+  creditsLimit: number | null;
   creditsUsed: number;
   tokensIn: number;
   tokensOut: number;
   sandboxMinutes: number;
+  sandboxMinutesLimit: number | null;
   updatedAt: string;
+}
+
+export const AGENT_PLAN_LIMITS = {
+  pro: { credits: 2_000_000, sandboxMinutes: 600 },
+  ultra: { credits: 8_000_000, sandboxMinutes: 2_400 },
+} as const;
+
+export function getAgentPlanLimits(planId: 'gratis' | 'pro' | 'ultra') {
+  if (planId === 'ultra') return AGENT_PLAN_LIMITS.ultra;
+  if (planId === 'pro') return AGENT_PLAN_LIMITS.pro;
+  return { credits: 0, sandboxMinutes: 0 };
 }
 
 export interface AgentLogRecord {
@@ -400,32 +412,35 @@ export async function getOrCreateCredits(ownerUid: string, defaultPlan: 'gratis'
   );
   if (existing.rows[0]) {
     const r = existing.rows[0];
+    const planId = (r.plan_id === 'pro' || r.plan_id === 'ultra' ? r.plan_id : 'gratis') as 'gratis' | 'pro' | 'ultra';
     return {
       ownerUid: String(r.owner_uid),
-      planId: (r.plan_id === 'pro' || r.plan_id === 'ultra' ? r.plan_id : 'gratis'),
-      creditsLimit: r.credits_limit === null || r.credits_limit === undefined ? null : Number(r.credits_limit),
+      planId,
+      creditsLimit: r.credits_limit === null || r.credits_limit === undefined ? getAgentPlanLimits(planId).credits : Number(r.credits_limit),
       creditsUsed: Number(r.credits_used ?? 0),
       tokensIn: Number(r.tokens_in ?? 0),
       tokensOut: Number(r.tokens_out ?? 0),
       sandboxMinutes: Math.round(Number(r.sandbox_minutes ?? 0) * 100) / 100,
+      sandboxMinutesLimit: getAgentPlanLimits(planId).sandboxMinutes,
       updatedAt: new Date(r.updated_at as string).toISOString(),
     };
   }
   const inserted = await getPool().query(
     `INSERT INTO orbita_agent_credits (owner_uid, plan_id, credits_limit, credits_used, tokens_in, tokens_out, sandbox_minutes)
-     VALUES ($1, $2, NULL, 0, 0, 0, 0)
+     VALUES ($1, $2, $3, 0, 0, 0, 0)
      RETURNING *`,
-    [ownerUid, defaultPlan]
+    [ownerUid, defaultPlan, getAgentPlanLimits(defaultPlan).credits]
   );
   const r = inserted.rows[0];
   return {
     ownerUid: String(r.owner_uid),
     planId: (r.plan_id === 'pro' || r.plan_id === 'ultra' ? r.plan_id : 'gratis'),
-    creditsLimit: null,
+    creditsLimit: getAgentPlanLimits(defaultPlan).credits,
     creditsUsed: 0,
     tokensIn: 0,
     tokensOut: 0,
     sandboxMinutes: 0,
+    sandboxMinutesLimit: getAgentPlanLimits(defaultPlan).sandboxMinutes,
     updatedAt: new Date(r.updated_at as string).toISOString(),
   };
 }
@@ -457,14 +472,16 @@ export async function addAgentUsage(params: {
     ]
   );
   const r = res.rows[0];
+  const planId = (r.plan_id === 'pro' || r.plan_id === 'ultra' ? r.plan_id : 'gratis') as 'gratis' | 'pro' | 'ultra';
   return {
     ownerUid: String(r.owner_uid),
-    planId: (r.plan_id === 'pro' || r.plan_id === 'ultra' ? r.plan_id : 'gratis'),
-    creditsLimit: r.credits_limit === null || r.credits_limit === undefined ? null : Number(r.credits_limit),
+    planId,
+    creditsLimit: r.credits_limit === null || r.credits_limit === undefined ? getAgentPlanLimits(planId).credits : Number(r.credits_limit),
     creditsUsed: Number(r.credits_used ?? 0),
     tokensIn: Number(r.tokens_in ?? 0),
     tokensOut: Number(r.tokens_out ?? 0),
     sandboxMinutes: Math.round(Number(r.sandbox_minutes ?? 0) * 100) / 100,
+    sandboxMinutesLimit: getAgentPlanLimits(planId).sandboxMinutes,
     updatedAt: new Date(r.updated_at as string).toISOString(),
   };
 }

@@ -35,6 +35,8 @@ const OPEN_MODELS: ModelId[] = [
   'pollinations:openai-fast',
   'pollinations:gpt-oss-20b',
   'pollinations:deepseek/deepseek-v4.1-flash-1017',
+  'pollinations:meta/llama-4-maverick',
+  'pollinations:mistralai/mistral-large-4',
   'pollinations:community/AkshayCoder48/qwen3-coder-480b',
   'openrouter:nvidia/nemotron-3-ultra-550b-a55b:free',
   'openrouter:nvidia/nemotron-3.5-lightning:free',
@@ -77,7 +79,7 @@ const BASE_PLANS_CONFIG: Record<PlanId, PlanDefinition> = {
     },
     highlights: [
       '30 solicitudes mensuales con Gemini 3.5 Flash-Lite',
-      'Modelos abiertos gratuitos (Nemotron, GLM, DeepSeek) sin consumir cuota',
+      'Modelos abiertos gratuitos (Nemotron, DeepSeek, Qwen) sin consumir cuota',
       'Hasta 3 carpetas y subcarpetas',
       'Chat de ayuda y agente de código con streaming',
       'Vista previa aislada de HTML/CSS/JS y descarga ZIP',
@@ -111,6 +113,7 @@ const BASE_PLANS_CONFIG: Record<PlanId, PlanDefinition> = {
     },
     highlights: [
       '400 solicitudes mensuales con Gemini 3.8 Flash',
+      'Modelos premium GLM 5.3 y GLM 5.3 Flash con contexto de 1M',
       'Carpetas y subcarpetas ilimitadas',
       'Búsqueda web con fuentes verificadas',
       'Historial de versiones y comparación (diff) de código',

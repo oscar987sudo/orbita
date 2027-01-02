@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   BookOpen,
   CheckSquare,
   Eye,
@@ -114,6 +115,14 @@ import {
   logoutLocalAccount,
   type LocalAuthUser,
 } from './lib/localAuth';
+import {
+  decryptJsonBackup,
+  encryptJsonBackup,
+  isEncryptedBackup,
+} from './lib/backupCrypto';
+import { incrementLocalAiUsage } from './lib/aiLimits';
+import { buildTaskNotifications, showBrowserNotification } from './lib/notifications';
+import { buildDefaultProjectMemory, findProjectMemoryFile } from './lib/projectMemory';
 
 function getOrCreateClientId(): string {
   if (typeof window === 'undefined') return 'server_client';
@@ -216,6 +225,13 @@ export default function App() {
   const [chatFolderId, setChatFolderId] = useState<string | null>(null);
   const [serverUsage, setServerUsage] = useState<ServerUsageSnapshot | null>(null);
   const [localUser, setLocalUser] = useState<LocalAuthUser | null>(() => getLocalSession()?.user ?? null);
+  const [guestMessagesUsed, setGuestMessagesUsed] = useState(0);
+  const [guestAuthOpen, setGuestAuthOpen] = useState(false);
+  const [backupPasswordOpen, setBackupPasswordOpen] = useState<null | 'export' | 'import'>(null);
+  const [backupPassword, setBackupPassword] = useState('');
+  const [pendingBackupText, setPendingBackupText] = useState<string | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationRead, setNotificationRead] = useState<Record<string, boolean>>({});
   const localTokenRef = useRef<string | null>(getLocalSession()?.token ?? null);
   const clientIdRef = useRef<string>(getOrCreateClientId());
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
@@ -286,7 +302,13 @@ export default function App() {
   const handleLocalAuthenticated = useCallback((user: LocalAuthUser, token: string) => {
     localTokenRef.current = token;
     setLocalUser(user);
+    setGuestAuthOpen(false);
+    setGuestMessagesUsed(0);
     setUserName((prev) => prev || user.displayName || '');
+  }, []);
+
+  const handleGuestAuthRequired = useCallback(() => {
+    setGuestAuthOpen(true);
   }, []);
 
   const handleLocalSignOut = useCallback(async () => {
@@ -354,9 +376,10 @@ export default function App() {
     );
   }, [serverUsage?.planId, modelId, serverUsage]);
 
-  // Save bundle to IndexedDB whenever state changes (debounced gently)
+  // Save bundle to IndexedDB whenever state changes (debounced gently).
+  // Los mensajes de invitado viven solo en memoria y no se persisten.
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !localUser) return;
     workspaceRef.current = workspace;
     const timer = window.setTimeout(() => {
       void savePersistedBundle({
@@ -376,7 +399,7 @@ export default function App() {
       });
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [hydrated, workspace, threads, projects, settings, userName, showToast]);
+  }, [hydrated, localUser, workspace, threads, projects, settings, userName, showToast]);
 
   const openTasksWindow = useCallback(() => {
     setTasksWindowOpen(true);
@@ -399,7 +422,10 @@ export default function App() {
     else openTasksWindow();
   }, [tasksWindowOpen, tasksMinimized, openTasksWindow, closeTasksWindow]);
 
-  const openAgentBuilder = useCallback(() => {
+  const openAgentBuilder = useCallback((initialPrompt?: string) => {
+    if (initialPrompt && typeof window !== 'undefined') {
+      window.sessionStorage.setItem('orbita_agent_initial_prompt', initialPrompt);
+    }
     setAgentBuilderOpen(true);
     if (window.location.pathname !== '/agente') {
       window.history.pushState({}, '', '/agente');
@@ -479,8 +505,10 @@ export default function App() {
     [workspace.codeFiles, effectiveChatFolderId]
   );
 
-  const currentMessages = activeThread && !isPrivateMode ? activeThread.messages : draftMessages;
-  const currentActivity = activeThread && !isPrivateMode ? activeThread.activity : draftActivity;
+  const currentMessages =
+    localUser && activeThread && !isPrivateMode ? activeThread.messages : draftMessages;
+  const currentActivity =
+    localUser && activeThread && !isPrivateMode ? activeThread.activity : draftActivity;
   const lowStockCount = useMemo(
     () => workspace.inventory.filter((p) => p.stock <= p.minStock).length,
     [workspace.inventory]
@@ -796,8 +824,8 @@ export default function App() {
         allowPendingTool?: { toolName: string; action: string; args: Record<string, unknown> };
       }
     ) => {
-      const runMode = options?.overrideMode ?? mode;
-      const runModelId = options?.overrideModelId ?? modelId;
+      const runMode = localUser ? options?.overrideMode ?? mode : 'chat';
+      const runModelId = localUser ? options?.overrideModelId ?? modelId : 'pollinations:openai-fast';
       const now = new Date().toISOString();
 
       // Daily soft limit warning
@@ -847,7 +875,10 @@ export default function App() {
       let threadId = targetThreadId;
 
       if (!options?.skipUserMessage) {
-        if (isPrivateMode) {
+        if (!localUser) {
+          // Invitados: conversación efímera en memoria, sin hilo ni persistencia.
+          setDraftMessages((prev) => [...prev, userMessage]);
+        } else if (isPrivateMode) {
           setDraftMessages([...baseHistory, userMessage]);
         } else if (!threadId) {
           threadId = makeClientId('thr');
@@ -887,7 +918,7 @@ export default function App() {
       };
 
       const upsertAssistantMessage = (msgId: string, updater: (prev: ChatMessage | undefined) => ChatMessage) => {
-        if (isPrivateMode) {
+        if (!localUser || isPrivateMode) {
           setDraftMessages((prev) => {
             const idx = prev.findIndex((m) => m.id === msgId);
             if (idx >= 0) {
@@ -914,6 +945,7 @@ export default function App() {
         }
       };
 
+      if (localUser && runMode === 'chat') incrementLocalAiUsage();
       setIsRunning(true);
       setRunStartedAt(Date.now());
       setLiveToolCalls([]);
@@ -987,12 +1019,25 @@ export default function App() {
 
         if (!response.ok || !response.body) {
           let errMsg = `Error HTTP ${response.status}`;
+          let errCode = '';
           try {
-            const errData = (await response.json()) as { error?: string; usage?: ServerUsageSnapshot };
+            const errData = (await response.json()) as {
+              error?: string;
+              code?: string;
+              usage?: ServerUsageSnapshot;
+              guestRemaining?: number;
+            };
             if (errData.error) errMsg = errData.error;
+            errCode = errData.code ?? '';
+            if (typeof errData.guestRemaining === 'number') {
+              setGuestMessagesUsed(Math.max(0, 5 - errData.guestRemaining));
+            }
             if (errData.usage) setServerUsage(errData.usage);
           } catch {
             // keep default
+          }
+          if (errCode === 'LOCAL_AUTH_REQUIRED' || errCode === 'GUEST_LIMIT_REACHED') {
+            handleGuestAuthRequired();
           }
           throw new Error(errMsg);
         }
@@ -1054,6 +1099,11 @@ export default function App() {
             if (payload.usage && typeof payload.usage === 'object') {
               setServerUsage(payload.usage as ServerUsageSnapshot);
             }
+          } else if (eventType === 'guest_usage') {
+            const used = Number(payload.used ?? 0);
+            const remaining = Number(payload.remaining ?? 0);
+            setGuestMessagesUsed(Number.isFinite(used) ? used : Math.max(0, 5 - remaining));
+            if (remaining <= 0) handleGuestAuthRequired();
           } else if (eventType === 'state_sync') {
             const updated = payload.workspace as Partial<WorkspaceState> | undefined;
             if (updated) {
@@ -1299,17 +1349,36 @@ export default function App() {
       settings.workMode,
       showToast,
       thinkingLevel,
+      localUser,
+      handleGuestAuthRequired,
     ]
   );
 
   const handleSendMessage = useCallback(
-    (text: string, attachments: AttachmentItem[]) => {
+    (text: string, attachments: AttachmentItem[], options?: { forceAgentBuilder?: boolean }) => {
       const trimmed = text.trim();
       if (!trimmed || isRunning) return;
+      if (!localUser && guestMessagesUsed >= 5) {
+        handleGuestAuthRequired();
+        return;
+      }
+      const looksLikeAppRequest =
+        options?.forceAgentBuilder ||
+        /\b(crea|crear|construye|construir|genera|generar|desarrolla|desarrollar|haz|hacer)\b[\s\S]{0,80}\b(app|aplicaci[oó]n|p[aá]gina|sitio|dashboard|panel|tienda|e-?commerce|api|saas|next\.?js)\b/i.test(
+          trimmed
+        );
+      if (localUser && looksLikeAppRequest) {
+        openAgentBuilder(trimmed);
+        showToast({
+          kind: 'info',
+          label: 'Abriendo el agente de apps: creará proyecto, archivos, instalación y vista previa.',
+        });
+        return;
+      }
       setActiveSection('chat');
       void executeRun(trimmed, attachments, currentMessages, activeThreadId);
     },
-    [activeThreadId, currentMessages, executeRun, isRunning]
+    [activeThreadId, currentMessages, executeRun, guestMessagesUsed, handleGuestAuthRequired, isRunning, localUser, openAgentBuilder, showToast]
   );
 
   const handleEditUserMessage = useCallback(
@@ -1376,49 +1445,81 @@ export default function App() {
     [activeThreadId, currentMessages, executeRun, isRunning]
   );
 
-  const handleExportBackup = useCallback(() => {
-    const payload = {
+  const backupPayload = useCallback(
+    () => ({
       app: 'orbita',
-      version: 2,
+      version: 3,
+      encrypted: false,
       exportedAt: new Date().toISOString(),
+      localUser: localUser ? { email: localUser.email, displayName: localUser.displayName } : null,
       workspace,
       threads,
       projects,
       settings,
       userName,
-    };
-    downloadTextFile(
-      `orbita-backup-${todayIso()}.json`,
-      JSON.stringify(payload, null, 2),
-      'application/json'
-    );
-    showToast({ kind: 'info', label: 'Copia de seguridad descargada.' });
-  }, [projects, settings, showToast, threads, userName, workspace]);
+    }),
+    [localUser, projects, settings, threads, userName, workspace]
+  );
+
+  const handleExportBackup = useCallback(() => {
+    setBackupPassword('');
+    setBackupPasswordOpen('export');
+  }, []);
+
+  const performExportBackup = useCallback(
+    async (password: string) => {
+      const payload = backupPayload();
+      if (password.trim().length >= 8) {
+        const envelope = await encryptJsonBackup(payload, password);
+        downloadTextFile(
+          `orbita-backup-cifrado-${todayIso()}.orbita.json`,
+          JSON.stringify(envelope, null, 2),
+          'application/json'
+        );
+        showToast({ kind: 'info', label: 'Backup cifrado descargado.' });
+      } else {
+        downloadTextFile(
+          `orbita-backup-${todayIso()}.json`,
+          JSON.stringify(payload, null, 2),
+          'application/json'
+        );
+        showToast({ kind: 'info', label: 'Copia de seguridad JSON descargada (sin cifrar).' });
+      }
+    },
+    [backupPayload, showToast]
+  );
 
   const handleImportBackup = useCallback(
     (jsonText: string) => {
       try {
-        const parsed = JSON.parse(jsonText) as Partial<{
+        const parsed = JSON.parse(jsonText) as unknown;
+        if (isEncryptedBackup(parsed)) {
+          setPendingBackupText(jsonText);
+          setBackupPassword('');
+          setBackupPasswordOpen('import');
+          return;
+        }
+        const data = parsed as Partial<{
           workspace: Partial<WorkspaceState>;
           threads: ConversationThread[];
           projects: ProjectItem[];
           settings: Partial<AppSettings>;
           userName: string;
         }>;
-        if (parsed.workspace) setWorkspace(normalizeWorkspace(parsed.workspace));
-        if (Array.isArray(parsed.threads)) setThreads(parsed.threads);
-        if (Array.isArray(parsed.projects)) setProjects(parsed.projects);
-        if (parsed.settings) {
+        if (data.workspace) setWorkspace(normalizeWorkspace(data.workspace));
+        if (Array.isArray(data.threads)) setThreads(data.threads);
+        if (Array.isArray(data.projects)) setProjects(data.projects);
+        if (data.settings) {
           setSettings((prev) => ({
             ...prev,
-            ...parsed.settings,
+            ...data.settings,
             businessProfile: {
               ...prev.businessProfile,
-              ...(parsed.settings?.businessProfile ?? {}),
+              ...(data.settings?.businessProfile ?? {}),
             },
           }));
         }
-        if (typeof parsed.userName === 'string') setUserName(parsed.userName);
+        if (typeof data.userName === 'string') setUserName(data.userName);
         showToast({ kind: 'info', label: 'Copia de seguridad restaurada con éxito.' });
       } catch {
         showToast({ kind: 'error', label: 'El archivo JSON no es válido.' });
@@ -1426,6 +1527,79 @@ export default function App() {
     },
     [showToast]
   );
+
+  const performImportEncrypted = useCallback(
+    async (password: string) => {
+      if (!pendingBackupText) return;
+      try {
+        const envelope = JSON.parse(pendingBackupText) as Parameters<typeof decryptJsonBackup>[0];
+        const data = await decryptJsonBackup<{
+          workspace?: Partial<WorkspaceState>;
+          threads?: ConversationThread[];
+          projects?: ProjectItem[];
+          settings?: Partial<AppSettings>;
+          userName?: string;
+        }>(envelope, password);
+        if (data.workspace) setWorkspace(normalizeWorkspace(data.workspace));
+        if (Array.isArray(data.threads)) setThreads(data.threads);
+        if (Array.isArray(data.projects)) setProjects(data.projects);
+        if (data.settings) {
+          setSettings((prev) => ({
+            ...prev,
+            ...data.settings,
+            businessProfile: { ...prev.businessProfile, ...(data.settings?.businessProfile ?? {}) },
+          }));
+        }
+        if (typeof data.userName === 'string') setUserName(data.userName);
+        showToast({ kind: 'info', label: 'Backup cifrado restaurado.' });
+        setBackupPasswordOpen(null);
+        setPendingBackupText(null);
+        setBackupPassword('');
+      } catch {
+        showToast({ kind: 'error', label: 'Contraseña incorrecta o backup dañado.' });
+      }
+    },
+    [pendingBackupText, showToast]
+  );
+
+  const projectMemoryEnsuredRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!localUser || !hydrated || !activeChatFolder?.id) return;
+    const folderId = activeChatFolder.id;
+    if (projectMemoryEnsuredRef.current === folderId) return;
+    const folderFiles = workspace.codeFiles.filter((f) => f.folderId === folderId);
+    if (findProjectMemoryFile(folderFiles)) {
+      projectMemoryEnsuredRef.current = folderId;
+      return;
+    }
+    const memory = buildDefaultProjectMemory(folderFiles, activeChatFolder.name);
+    const file: CodeFileItem = {
+      id: makeClientId('cod'),
+      folderId,
+      name: 'orbita.project.md',
+      language: 'md',
+      content: memory,
+      versions: [],
+      useAsContext: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    setWorkspace((prev) => ({ ...prev, codeFiles: [file, ...prev.codeFiles] }));
+    projectMemoryEnsuredRef.current = folderId;
+  }, [activeChatFolder, hydrated, localUser, workspace.codeFiles]);
+
+  const notifications = useMemo(
+    () => buildTaskNotifications(workspace.tasks),
+    [workspace.tasks]
+  );
+  const unreadNotifications = notifications.filter((n) => !notificationRead[n.id]).length;
+
+  useEffect(() => {
+    if (!localUser || notifications.length === 0) return;
+    const first = notifications[0];
+    if (!first || notificationRead[first.id]) return;
+    showBrowserNotification(first.title, first.detail);
+  }, [localUser, notifications, notificationRead]);
 
   const handleRemoveSampleData = useCallback(() => {
     setWorkspace((prev) => ({
@@ -1911,10 +2085,6 @@ export default function App() {
     );
   }
 
-  if (!localUser) {
-    return <LocalAuthGate onAuthenticated={handleLocalAuthenticated} />;
-  }
-
   if (!hydrated) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--text-secondary)]">
@@ -2065,6 +2235,62 @@ export default function App() {
           </div>
         )}
 
+        <div className="pointer-events-none absolute right-3 top-2 z-[65] lg:right-5">
+          <div className="pointer-events-auto relative">
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen((v) => !v)}
+              title="Notificaciones"
+              aria-label="Abrir notificaciones"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <Bell className="h-4 w-4" />
+              {unreadNotifications > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--danger)] px-1 text-[9px] font-bold text-white">
+                  {unreadNotifications}
+                </span>
+              )}
+            </button>
+            {notificationsOpen && (
+              <div className="absolute right-0 mt-2 w-[min(92vw,360px)] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 shadow-2xl">
+                <div className="flex items-center justify-between px-2 py-1.5">
+                  <p className="text-xs font-semibold">Notificaciones</p>
+                  <button
+                    type="button"
+                    onClick={() => setNotificationsOpen(false)}
+                    className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-inset)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="max-h-80 overflow-y-auto">
+                  {notifications.length === 0 ? (
+                    <p className="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
+                      No hay recordatorios pendientes.
+                    </p>
+                  ) : (
+                    notifications.map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => {
+                          setNotificationRead((prev) => ({ ...prev, [n.id]: true }));
+                          setNotificationsOpen(false);
+                          if (n.action?.section) navigateTo(n.action.section as NavSection);
+                        }}
+                        className="w-full rounded-xl px-2.5 py-2 text-left hover:bg-[var(--bg-inset)]"
+                      >
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">{n.title}</p>
+                        <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-secondary)]">{n.detail}</p>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
         <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           {activeSection === 'inicio' && (
             <HomeDashboard
@@ -2108,6 +2334,10 @@ export default function App() {
                   activeFolder={activeChatFolder}
                   activeFolderContextCount={activeChatFolderFiles.length}
                   serverUsage={serverUsage}
+                  guestMode={!localUser}
+                  guestMessagesUsed={guestMessagesUsed}
+                  guestMessageLimit={5}
+                  onRequireAuth={handleGuestAuthRequired}
                   sidebarOpen={sidebarOpen}
                   rightPanelOpen={previewPanelOpen}
                   previewCount={threadArtifacts.length}
@@ -2130,7 +2360,7 @@ export default function App() {
                     setPreviewPanelOpen((v) => !v);
                   }}
                   onOpenTasksWindow={openTasksWindow}
-                  onSendMessage={handleSendMessage}
+                  onSendMessage={(text, attachments) => handleSendMessage(text, attachments)}
                   onEditUserMessage={handleEditUserMessage}
                   onApproveConfirmation={handleApproveConfirmation}
                   onCancelConfirmation={() => setPendingConfirmation(null)}
@@ -2415,6 +2645,67 @@ export default function App() {
           >
             <X className="h-3.5 w-3.5" />
           </button>
+        </div>
+      )}
+
+      {guestAuthOpen && !localUser && (
+        <div className="fixed inset-0 z-[120] overflow-y-auto bg-black/60 backdrop-blur-sm">
+          <LocalAuthGate
+            onAuthenticated={handleLocalAuthenticated}
+            onClose={() => setGuestAuthOpen(false)}
+          />
+        </div>
+      )}
+
+      {backupPasswordOpen && (
+        <div className="fixed inset-0 z-[125] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 shadow-2xl">
+            <h3 className="text-sm font-semibold">
+              {backupPasswordOpen === 'export' ? 'Cifrar backup' : 'Abrir backup cifrado'}
+            </h3>
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
+              {backupPasswordOpen === 'export'
+                ? 'Usa una contraseña de al menos 8 caracteres. Si la dejas vacía se exportará JSON sin cifrar.'
+                : 'Introduce la contraseña con la que cifraste esta copia.'}
+            </p>
+            <input
+              autoFocus
+              type="password"
+              value={backupPassword}
+              onChange={(e) => setBackupPassword(e.target.value)}
+              placeholder="Contraseña del backup"
+              className="mt-3 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setBackupPasswordOpen(null);
+                  setPendingBackupText(null);
+                  setBackupPassword('');
+                }}
+                className="rounded-lg border border-[var(--border-subtle)] px-3 py-2 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (backupPasswordOpen === 'export') {
+                    void performExportBackup(backupPassword).then(() => {
+                      setBackupPasswordOpen(null);
+                      setBackupPassword('');
+                    });
+                  } else {
+                    void performImportEncrypted(backupPassword);
+                  }
+                }}
+                className="rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-fg)]"
+              >
+                Continuar
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

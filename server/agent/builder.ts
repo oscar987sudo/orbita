@@ -33,8 +33,9 @@ export interface FileDiffSummary {
 }
 
 const BUILDER_MODEL = 'gemini-3.8-flash';
-const MAX_AGENT_TURNS = 10;
-const MAX_COMPILE_FIX_ATTEMPTS = 3;
+const MAX_AGENT_TURNS = 18;
+const MAX_COMPILE_FIX_ATTEMPTS = 5;
+const PREVIEW_VERIFY_ATTEMPTS = 20;
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -185,7 +186,9 @@ REGLAS OBLIGATORIAS:
 4. NUNCA incluyas secretos, tokens ni credenciales de Órbita en el código ni en archivos .env.
 5. Si la app necesita base de datos o autenticación, usa esquema SQL propio (db/migrations/) + .env.example documentado + almacenamiento local aislado como respaldo si no hay DATABASE_URL externa.
 6. Valida todas las entradas API con zod y usa consultas SQL parametrizadas y contraseñas hasheadas con scrypt + timingSafeEqual.
-7. NUNCA afirmes que la app funciona sin haber ejecutado compile_check y verificado su resultado real. Si falla, corrige el error y vuelve a compilar (máximo ${MAX_COMPILE_FIX_ATTEMPTS} intentos de corrección).`;
+7. NUNCA afirmes que la app funciona sin haber ejecutado compile_check, restart_server y comprobado que la vista previa responde. Si falla, corrige el error y vuelve a compilar (máximo ${MAX_COMPILE_FIX_ATTEMPTS} intentos de corrección).
+8. Genera una aplicación completa y funcional según el pedido, no una demo estática. Incluye rutas API, validación zod, migraciones SQL, .env.example, README y persistencia aislada.
+9. Para bases de datos de las apps generadas, usa DATABASE_URL_PROPIA de esa app o almacenamiento local JSON/SQLite dentro del sandbox; nunca uses DATABASE_URL de Órbita.`;
 
 export async function generateAppPlan(params: {
   project: AgentProjectRecord;
@@ -320,6 +323,7 @@ export async function runBuilderAgent(params: {
   let totalTokensIn = 0;
   let totalTokensOut = 0;
   let compileAttempts = 0;
+  let previewVerified = false;
   let lastCompileOk: boolean | null = null;
   let finalMessage = '';
   let changedAnyFile = false;
@@ -391,6 +395,34 @@ export async function runBuilderAgent(params: {
             ],
           });
           continue;
+        }
+        if (lastCompileOk && !previewVerified) {
+          const started = await sandboxProvider.restartDevServer(project.id);
+          emit('preview', { previewUrl: started.previewUrl, log: started.log });
+          const probe = await sandboxProvider.runCommand(
+            project.id,
+            `for i in $(seq 1 ${PREVIEW_VERIFY_ATTEMPTS}); do code=$(curl -L -s -o /tmp/orbita-preview.html -w "%{http_code}" --max-time 5 http://127.0.0.1:3000 || echo 000); if [ "$code" = "200" ]; then echo "PREVIEW_OK $code"; head -c 300 /tmp/orbita-preview.html; exit 0; fi; sleep 2; done; echo "PREVIEW_FAIL $code"; tail -n 80 /tmp/orbita-next.log 2>/dev/null || true; exit 1`,
+            90_000
+          );
+          previewVerified = probe.exitCode === 0 && /PREVIEW_OK 200/.test(probe.stdout);
+          emit('terminal', { command: 'preview_health_check', ...probe });
+          emit('step', {
+            tool: 'preview_verify',
+            status: previewVerified ? 'completed' : 'error',
+            summary: previewVerified ? 'La vista previa responde HTTP 200.' : 'La compilación pasó pero la vista previa no responde.',
+            detail: `${probe.stdout}\n${probe.stderr}`.slice(0, 3000),
+          });
+          if (!previewVerified && compileAttempts < MAX_COMPILE_FIX_ATTEMPTS) {
+            contents.push({
+              role: 'user',
+              parts: [
+                {
+                  text: `La compilación pasó, pero la vista previa no responde. Corrige el runtime/startup y vuelve a compilar/verificar:\n\n${`${probe.stdout}\n${probe.stderr}`.slice(0, 4000)}`,
+                },
+              ],
+            });
+            continue;
+          }
         }
       }
       break;
@@ -483,6 +515,7 @@ export async function runBuilderAgent(params: {
             150_000
           );
           lastCompileOk = res.exitCode === 0;
+          previewVerified = false;
           emit('terminal', { command: 'npx tsc --noEmit && npm run build', ...res });
           await appendAgentLog({
             projectId: project.id,
@@ -506,9 +539,20 @@ export async function runBuilderAgent(params: {
           });
         } else if (name === 'restart_server') {
           const started = await sandboxProvider.restartDevServer(project.id);
-          emit('preview', { previewUrl: started.previewUrl, log: started.log });
-          resultObj = { ok: true, previewUrl: started.previewUrl };
-          emit('step', { tool: name, status: 'completed', summary: 'Servidor Next.js reiniciado.' });
+          const probe = await sandboxProvider.runCommand(
+            project.id,
+            'curl -L -s -o /tmp/orbita-preview.html -w "%{http_code}" --max-time 8 http://127.0.0.1:3000 || echo 000',
+            20_000
+          );
+          const httpCode = probe.stdout.trim();
+          previewVerified = httpCode === '200';
+          emit('preview', { previewUrl: started.previewUrl, log: started.log, httpCode });
+          resultObj = { ok: true, previewUrl: started.previewUrl, httpCode, previewVerified };
+          emit('step', {
+            tool: name,
+            status: previewVerified ? 'completed' : 'error',
+            summary: previewVerified ? 'Servidor reiniciado y vista previa 200.' : `Servidor reiniciado; HTTP ${httpCode}.`,
+          });
         } else {
           resultObj = { error: `Herramienta desconocida: ${name}` };
         }
@@ -548,8 +592,8 @@ export async function runBuilderAgent(params: {
     const afterVersion = await createVersionSnapshot({
       projectId: project.id,
       ownerUid,
-      label: lastCompileOk ? 'Compilación OK' : 'Cambios del agente',
-      summary: `${params.prompt.slice(0, 120)} · compile=${lastCompileOk === true ? 'ok' : lastCompileOk === false ? 'error' : 'pendiente'}`,
+      label: previewVerified ? 'App verificada' : lastCompileOk ? 'Compilación OK' : 'Cambios del agente',
+      summary: `${params.prompt.slice(0, 120)} · compile=${lastCompileOk === true ? 'ok' : lastCompileOk === false ? 'error' : 'pendiente'} · preview=${previewVerified ? 'ok' : 'pendiente'}`,
       files: updatedFiles,
     });
     emit('version_created', { version: afterVersion });
@@ -562,9 +606,18 @@ export async function runBuilderAgent(params: {
     tokensOutDelta: totalTokensOut,
   });
   emit('credits', { credits });
+  const ready = lastCompileOk === true && previewVerified;
   emit('done', {
-    message: finalMessage || 'Ejecución finalizada.',
+    message:
+      finalMessage ||
+      (ready
+        ? 'Aplicación completada: compilación y vista previa verificadas.'
+        : lastCompileOk === true
+          ? 'La compilación pasó, pero la vista previa no respondió correctamente. Revisa la terminal y los registros.'
+          : 'Ejecución finalizada con errores de compilación. Revisa la terminal.'),
     compiledOk: lastCompileOk,
+    previewVerified,
+    ready,
     compileAttempts,
     tokensIn: totalTokensIn,
     tokensOut: totalTokensOut,

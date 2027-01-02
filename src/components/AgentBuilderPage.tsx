@@ -68,6 +68,7 @@ import {
   type ProposedPlan,
   type SandboxInfo,
 } from '../lib/agentBuilderApi';
+import { cacheAgentCredits } from './AgentCreditMeter';
 
 interface AgentBuilderPageProps {
   clientId: string;
@@ -193,7 +194,10 @@ export function AgentBuilderPage({
     try {
       const st = await fetchBuilderStatus(clientId);
       setStatus(st);
-      if (st.credits) setCredits(st.credits);
+      if (st.credits) {
+        setCredits(st.credits);
+        cacheAgentCredits(st.credits);
+      }
       if (st.authenticated && st.allowed) {
         const res = await fetchBuilderProjects(clientId);
         setProjects(res.projects);
@@ -215,6 +219,46 @@ export function AgentBuilderPage({
   useEffect(() => {
     void loadStatusAndProjects();
   }, [loadStatusAndProjects]);
+
+  const initialPromptHandledRef = useRef(false);
+  useEffect(() => {
+    if (initialPromptHandledRef.current || loadingProjects || !status?.allowed) return;
+    const initialPrompt = window.sessionStorage.getItem('orbita_agent_initial_prompt');
+    if (!initialPrompt?.trim()) return;
+    initialPromptHandledRef.current = true;
+    window.sessionStorage.removeItem('orbita_agent_initial_prompt');
+
+    const start = async () => {
+      try {
+        let project = projects[0] ?? null;
+        if (!project) {
+          const created = await createBuilderProject(clientId, {
+            name: 'App desde el chat',
+            template: 'blank',
+            description: initialPrompt.slice(0, 500),
+          });
+          project = created.project;
+          setProjects((prev) => [created.project, ...prev]);
+        }
+        setActiveProject(project);
+        setPrompt(initialPrompt);
+        setChat([
+          {
+            id: `u_${Date.now()}`,
+            role: 'user',
+            text: initialPrompt,
+            timestamp: new Date().toISOString(),
+          },
+        ]);
+        const planRes = await requestAppPlan(clientId, project.id, { prompt: initialPrompt });
+        if (planRes.credits) setCredits(planRes.credits);
+        setPendingPlan({ prompt: initialPrompt, plan: planRes.plan });
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : 'No se pudo preparar el agente.', 'error');
+      }
+    };
+    void start();
+  }, [clientId, loadingProjects, onNotify, projects, status?.allowed]);
 
   useEffect(() => {
     if (!activeProject) return;
@@ -356,6 +400,10 @@ export function AgentBuilderPage({
     try {
       const res = await startSandbox(clientId, activeProject.id);
       setSandbox(res.sandbox);
+      if ('credits' in res && res.credits) {
+        setCredits(res.credits as BuilderCredits);
+        cacheAgentCredits(res.credits as BuilderCredits);
+      }
       setActiveProject({ ...activeProject, previewUrl: res.previewUrl, activeSandboxId: res.sandbox.sandboxId });
       setPreviewKey((k) => k + 1);
       if (res.log) {
@@ -387,6 +435,10 @@ export function AgentBuilderPage({
     try {
       const res = await restartSandbox(clientId, activeProject.id);
       setSandbox(res.sandbox);
+      if (res.credits) {
+        setCredits(res.credits);
+        cacheAgentCredits(res.credits);
+      }
       setPreviewKey((k) => k + 1);
       onNotify('Servidor Next.js reiniciado.', 'info');
     } catch (err) {
@@ -401,7 +453,10 @@ export function AgentBuilderPage({
     try {
       const res = await stopSandbox(clientId, activeProject.id);
       setSandbox(null);
-      if (res.credits) setCredits(res.credits);
+      if (res.credits) {
+        setCredits(res.credits);
+        cacheAgentCredits(res.credits);
+      }
       setActiveProject({ ...activeProject, previewUrl: null, activeSandboxId: null });
       onNotify(`Sandbox apagado (${res.elapsedMinutes} min registrados).`, 'info');
     } catch (err) {
@@ -579,7 +634,9 @@ export function AgentBuilderPage({
             setSandbox((prev) => (prev ? { ...prev, previewUrl: String(data.previewUrl) } : prev));
             setPreviewKey((k) => k + 1);
           } else if (event === 'credits' && data.credits) {
-            setCredits(data.credits as BuilderCredits);
+            const nextCredits = data.credits as BuilderCredits;
+            setCredits(nextCredits);
+            cacheAgentCredits(nextCredits);
           } else if (event === 'done') {
             setChat((prev) => [
               ...prev,

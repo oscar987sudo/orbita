@@ -431,6 +431,8 @@ export type ModelId =
   | 'pollinations:openai-fast'
   | 'pollinations:gpt-oss-20b'
   | 'pollinations:deepseek/deepseek-v4.1-flash-1017'
+  | 'pollinations:meta/llama-4-maverick'
+  | 'pollinations:mistralai/mistral-large-4'
   | 'pollinations:z-ai/glm-5.3-flash'
   | 'pollinations:community/AkshayCoder48/qwen3-coder-480b'
   | 'openrouter:z-ai/glm-5.3:free'

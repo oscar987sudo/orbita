@@ -14,3 +14,4 @@ data/plan-overrides.json
 
 # Script local de publicación con token por entorno
 scripts/push-github.mjs
+data/admin-audit.json

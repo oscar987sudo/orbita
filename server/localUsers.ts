@@ -178,6 +178,60 @@ export function revokeUserSession(token: string | null | undefined): void {
   if (token) localSessions.delete(token);
 }
 
+/** Directorio público de cuentas registradas (nunca incluye el hash). */
+export function listLocalUsers(): PublicLocalUser[] {
+  return ensureStore().users.map(toPublic);
+}
+
+/**
+ * Elimina una cuenta registrada y revoca todas sus sesiones activas.
+ * No toca el registro de uso/cuotas (eso se gestiona por separado en admin).
+ */
+export function deleteLocalUser(uid: string): boolean {
+  const store = ensureStore();
+  const index = store.users.findIndex((u) => u.uid === uid);
+  if (index === -1) return false;
+  store.users.splice(index, 1);
+  for (const [token, session] of localSessions) {
+    if (session.uid === uid) localSessions.delete(token);
+  }
+  persistStore();
+  return true;
+}
+
+export function resetLocalUserPassword(uid: string, newPassword: string): boolean {
+  if (typeof newPassword !== 'string' || newPassword.length < 8) return false;
+  const store = ensureStore();
+  const user = store.users.find((u) => u.uid === uid);
+  if (!user) return false;
+  const salt = crypto.randomBytes(16).toString('hex');
+  user.passwordHash = `${salt}:${hashPassword(newPassword, salt)}`;
+  // Revoca sesiones previas para que el cambio sea efectivo.
+  for (const [token, session] of localSessions) {
+    if (session.uid === uid) localSessions.delete(token);
+  }
+  persistStore();
+  return true;
+}
+
+export function createPasswordResetToken(uid: string): string | null {
+  const user = ensureStore().users.find((u) => u.uid === uid);
+  if (!user) return null;
+  const token = crypto.randomBytes(24).toString('hex');
+  // Reutilizamos el mapa de sesiones con un token corto de 15 minutos.
+  localSessions.set(`reset:${token}`, { uid, expiresAt: Date.now() + 15 * 60 * 1000 });
+  return token;
+}
+
+export function consumePasswordResetToken(token: string, newPassword: string): boolean {
+  const key = `reset:${token}`;
+  const session = localSessions.get(key);
+  if (!session || session.expiresAt <= Date.now()) return false;
+  const ok = resetLocalUserPassword(session.uid, newPassword);
+  localSessions.delete(key);
+  return ok;
+}
+
 export function extractUserToken(req: {
   headers: Record<string, string | string[] | undefined>;
 }): string | null {
